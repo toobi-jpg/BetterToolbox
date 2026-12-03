@@ -60,35 +60,45 @@ class Menu(QMenu):
     def __init__(self, parent_btn):
         super().__init__(parent_btn)
         self.parent_btn = parent_btn
+        self._stay_open = False
         self.setMouseTracking(True)
     def showEvent(self, event):
         super().showEvent(event)
         self.adjustSize()
+        data = jsonMethod.loadJSON()
+        self._stay_open = data.get("submenuStayOpen", False)
+        open_left = data.get("submenuSide", "Right") == "Left"
         wh = self.parent_btn.windowHandle()
         if wh:
             self.windowHandle().setScreen(wh.screen())
-        
-        ideal_pos = self.parent_btn.mapToGlobal(QPoint(self.parent_btn.width(), 0))
-        screen = QApplication.screenAt(ideal_pos)
+
+        menu_size = self.sizeHint()
+        btn_pos = self.parent_btn.mapToGlobal(QPoint(0, 0))
+        right_x = btn_pos.x() + self.parent_btn.width()
+        left_x = btn_pos.x() - menu_size.width()
+        ideal_pos = QPoint(left_x if open_left else right_x, btn_pos.y())
+        screen = QApplication.screenAt(self.parent_btn.mapToGlobal(self.parent_btn.rect().center()))
         if not screen and wh:
             screen = wh.screen()
-            
+
         if screen:
             screen_rect = screen.availableGeometry()
-            menu_size = self.sizeHint()
-            
-            if ideal_pos.x() + menu_size.width() > screen_rect.right():
-                ideal_pos.setX(self.parent_btn.mapToGlobal(QPoint(0, 0)).x() - menu_size.width())
-                
+            # Flip to the other side when the chosen side runs off the screen
+            if open_left and left_x < screen_rect.left():
+                ideal_pos.setX(right_x)
+            elif not open_left and right_x + menu_size.width() > screen_rect.right():
+                ideal_pos.setX(left_x)
+
             if ideal_pos.y() + menu_size.height() > screen_rect.bottom():
                 ideal_pos.setY(screen_rect.bottom() - menu_size.height())
-                
+
         self.move(ideal_pos)
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
+        if self._stay_open:
+            return  # stays open until a click outside it, like any popup
         buttonTLC = self.parent_btn.mapToGlobal(QPoint(0, 0))
-        menuSize = QSize(self.geometry().size())
-        buttonColumn = QRect(buttonTLC, menuSize)
+        buttonColumn = QRect(buttonTLC, QSize(self.parent_btn.width(), self.geometry().height()))
         bounds = self.geometry().united(buttonColumn)
         if not bounds.contains(QCursor.pos()):
             self.close()
@@ -368,6 +378,43 @@ class SettingsWidget(QWidget):
         self.longPressDelayWidget.setEnabled(self.longPressCheckbox.isChecked())
         self.longPressCheckbox.toggled.connect(self.longPressDelayWidget.setEnabled)
 
+        # Submenu side
+        side_row = QHBoxLayout()
+        side_row.setContentsMargins(0, 4, 0, 0)
+        side_lbl = QLabel(i18n("Open submenu on the"))
+        side_lbl.setStyleSheet("font-size: 11px;")
+        self.submenuSideGroup = QButtonGroup(self)
+        self.submenuRightRadio = QRadioButton(i18n("Right"))
+        self.submenuLeftRadio = QRadioButton(i18n("Left"))
+        self.submenuRightRadio.setStyleSheet("font-size: 11px;")
+        self.submenuLeftRadio.setStyleSheet("font-size: 11px;")
+        self.submenuSideGroup.addButton(self.submenuRightRadio)
+        self.submenuSideGroup.addButton(self.submenuLeftRadio)
+        if data.get("submenuSide", "Right") == "Left":
+            self.submenuLeftRadio.setChecked(True)
+        else:
+            self.submenuRightRadio.setChecked(True)
+        side_row.addWidget(side_lbl)
+        side_row.addStretch()
+        side_row.addWidget(self.submenuRightRadio)
+        side_row.addWidget(self.submenuLeftRadio)
+        self.tab3.layout.addLayout(side_row)
+
+        side_hint = QLabel(i18n("Left keeps the submenu out from under a right-handed user's hand and stylus.\nThe submenu still opens on the other side when there is no room on the screen."))
+        side_hint.setStyleSheet("color: #666; font-size: 10px; font-style: italic; padding: 4px 0 0 18px;")
+        side_hint.setWordWrap(True)
+        self.tab3.layout.addWidget(side_hint)
+
+        self.stayOpenCheckbox = QCheckBox(i18n("Keep submenu open until clicking elsewhere"))
+        self.stayOpenCheckbox.setStyleSheet("font-size: 11px;")
+        self.stayOpenCheckbox.setChecked(data.get("submenuStayOpen", False))
+        self.tab3.layout.addWidget(self.stayOpenCheckbox)
+
+        stay_open_hint = QLabel(i18n("When disabled, the submenu closes as soon as the pointer leaves it."))
+        stay_open_hint.setStyleSheet("color: #666; font-size: 10px; font-style: italic; padding: 4px 0 0 18px;")
+        stay_open_hint.setWordWrap(True)
+        self.tab3.layout.addWidget(stay_open_hint)
+
         self.swapSubToolCheckbox = QCheckBox(i18n("Remember last used sub-tool per category"))
         self.swapSubToolCheckbox.setStyleSheet("font-size: 11px;")
         self.swapSubToolCheckbox.setChecked(data.get("swapSubTool", True))
@@ -429,6 +476,22 @@ class SettingsWidget(QWidget):
         shortcut_hint.setStyleSheet("color: #666; font-size: 10px; font-style: italic; padding: 4px 0 0 18px;")
         shortcut_hint.setWordWrap(True)
         self.tab3.layout.addWidget(shortcut_hint)
+
+        # ── Separator ──
+        sep_beh3 = QFrame()
+        sep_beh3.setFrameShape(QFrame.Shape.HLine)
+        sep_beh3.setStyleSheet("color: rgba(255,255,255,15);")
+        self.tab3.layout.addWidget(sep_beh3)
+
+        # ── Group Shortcuts Section ──
+        group_keys_header = QLabel("Group Shortcuts")
+        group_keys_header.setStyleSheet("font-weight: bold; font-size: 11px; color: #aaa; padding: 2px 0;")
+        self.tab3.layout.addWidget(group_keys_header)
+
+        group_keys_hint = QLabel(i18n("Each group has a shortcut you can set in Settings > Configure Krita > Keyboard Shortcuts\n(search for \"BetterToolbox\"). Press it to pick the group's tool; press it again to cycle to the next tool in the group.\nNew groups appear in the shortcut list after you restart Krita."))
+        group_keys_hint.setStyleSheet("color: #666; font-size: 10px; font-style: italic; padding: 4px 0 0 0;")
+        group_keys_hint.setWordWrap(True)
+        self.tab3.layout.addWidget(group_keys_hint)
 
         self.tab3.layout.addStretch()
 
@@ -531,6 +594,8 @@ class SettingsWidget(QWidget):
             "orientation": "Vertical" if self.verticalRadio.isChecked() else "Horizontal",
             "longPressSubmenu": self.longPressCheckbox.isChecked(),
             "longPressDelay": self.longPressDelaySlider.value() * 100,
+            "submenuSide": "Left" if self.submenuLeftRadio.isChecked() else "Right",
+            "submenuStayOpen": self.stayOpenCheckbox.isChecked(),
             "swapSubTool": self.swapSubToolCheckbox.isChecked(),
             "showShortcuts": self.showShortcutsCheckbox.isChecked(),
             "autoUpdate": self.autoUpdateCheckbox.isChecked(),
@@ -539,6 +604,7 @@ class SettingsWidget(QWidget):
             "customColor": self._custom_color.name(QColor.NameFormat.HexArgb)
         })
         toolbuttons.load_tool_list()
+        write_action_file()
         self.parentWidget().accept()
         relayout_all_dockers()
 
@@ -1479,19 +1545,38 @@ class bettertoolbox(QDockWidget):
         except RuntimeError:
             pass
 
-    def _sync_active_tool(self):
-        """Highlight whichever tool Krita currently has active."""
-        if not self._toolbox_buttons:
-            return
+    def _active_tool_id(self):
+        """The id of the tool Krita currently has active, or None if unknown."""
         for toolId, btn in list(self._toolbox_buttons.items()):
             try:
-                checked = btn.isChecked()
+                if btn.isChecked():
+                    return toolId
             except RuntimeError:
                 self._toolbox_buttons.pop(toolId, None)
-                continue
-            if checked:
-                self._highlight_tool(toolId)
-                return
+        return None
+
+    def _sync_active_tool(self):
+        """Highlight whichever tool Krita currently has active."""
+        toolId = self._active_tool_id()
+        if toolId:
+            self._highlight_tool(toolId)
+
+    def cycle_group(self, category):
+        """Group shortcut: pick the group's visible tool, or the next tool if the group is already active."""
+        members = [tb for tb in toolbuttons.ToolList if tb.category == category]
+        if not members:
+            return
+        # Only real tools can be "active"; on/off actions and commands in a group are skipped when cycling
+        tools = [tb for tb in members if tb.actionName in self._toolbox_buttons]
+        ids = [tb.actionName for tb in tools]
+        active = self._active_tool_id()
+        if active in ids:
+            target = tools[(ids.index(active) + 1) % len(tools)]
+        else:
+            target = next((tb for tb in members if tb.isMain == "1"), members[0])
+        action = Application.action(target.actionName)
+        if action:
+            action.trigger()
 
     def _highlight_tool(self, toolId):
         """Check the docker button for toolId, promoting it out of a submenu if needed."""
@@ -1807,15 +1892,101 @@ class bettertoolbox(QDockWidget):
     def canvasChanged(self, canvas):
         pass
 
+def group_names():
+    """Every group name in the default tools and all saved presets, so each keeps its shortcut across presets."""
+    data = jsonMethod.loadJSON()
+    tool_lists = [toolbuttons.get_default_tools() + data.get("custom_tools", [])]
+    tool_lists.extend(data.get("presets", {}).values())
+    names = []
+    for tools in tool_lists:
+        for t in tools:
+            category = t.get("category") if isinstance(t, dict) else None
+            if category and category not in names:
+                names.append(category)
+    return names
+
+def cycle_tool_group(category):
+    """Run a group shortcut in the docker of the active Krita window."""
+    win = Krita.instance().activeWindow()
+    qwin = win.qwindow() if win else None
+    for docker in list(_dockers):
+        try:
+            if docker._own_qwindow() is qwin:
+                docker.cycle_group(category)
+                return
+        except RuntimeError:
+            pass  # this docker's window was closed
+
+def group_action_id(name):
+    # Hex keeps any group name (spaces, symbols, non-Latin text) a safe and unique action id
+    return "bettertoolbox_group_" + name.encode("utf-8").hex()
+
+def group_action_text(name):
+    return i18n("BetterToolbox: %s group") % name
+
+_ACTION_FILE = """<?xml version="1.0" encoding="UTF-8"?>
+<ActionCollection version="2" name="Scripts">
+    <Actions category="Scripts">
+        <text>BetterToolbox</text>
+{actions}    </Actions>
+</ActionCollection>
+"""
+
+_ACTION_ENTRY = """        <Action name="{id}">
+            <icon></icon>
+            <text>{text}</text>
+            <whatsThis></whatsThis>
+            <toolTip></toolTip>
+            <iconText></iconText>
+            <activationFlags>10000</activationFlags>
+            <activationConditions>0</activationConditions>
+            <shortcut></shortcut>
+            <isCheckable>false</isCheckable>
+            <statusTip></statusTip>
+        </Action>
+"""
+
+def write_action_file():
+    """List every group in <resources>/actions/bettertoolbox.action.
+
+    Krita only shows an action in Keyboard Shortcuts (and only restores its saved key) when an
+    .action file names it, and it reads those files at startup: new groups show up after a restart.
+    """
+    import os
+    from xml.sax.saxutils import escape
+    actions = "".join(_ACTION_ENTRY.format(id=group_action_id(n), text=escape(group_action_text(n)))
+                      for n in group_names())
+    content = _ACTION_FILE.format(actions=actions)
+    file_path = path.join(Krita.getAppDataLocation(), "actions", "bettertoolbox.action")
+    try:
+        with open(file_path, "r", encoding="utf-8") as f:
+            if f.read() == content:
+                return
+    except (OSError, ValueError):
+        pass
+    try:
+        os.makedirs(path.dirname(file_path), exist_ok=True)
+        with open(file_path + ".tmp", "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(file_path + ".tmp", file_path)
+    except OSError:
+        pass  # read-only resource folder: the group shortcuts just stay out of Keyboard Shortcuts
+
+def add_group_actions(window):
+    """Create a shortcut action for each group (an empty menu location keeps them out of the menus)."""
+    for name in group_names():
+        action = window.createAction(group_action_id(name), group_action_text(name), "")
+        action.triggered.connect(lambda checked=False, n=name: cycle_tool_group(n))
+
 class BetterToolboxExtension(Extension):
     def __init__(self, parent):
         super().__init__(parent)
 
     def setup(self):
-        pass
+        write_action_file()
 
     def createActions(self, window):
-        pass
+        add_group_actions(window)
 
 instance = Krita.instance()
 extension = BetterToolboxExtension(instance)
