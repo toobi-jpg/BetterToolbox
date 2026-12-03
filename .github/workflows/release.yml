@@ -1,11 +1,3 @@
-# Turns a merged release pull request into a GitHub release.
-#
-# To release version 1.3.0:
-#   1. On a branch named release/<anything>, set "version" in bettertoolbox/version.json to 1.3.0.
-#   2. Open a pull request into main titled v1.3.0. Put the release notes in its description:
-#      they become the release notes that the plugin's update dialog shows.
-#   3. Merge it. The release v1.3.0 is then created from the merge commit.
-# Pull requests from other branches are ignored.
 name: Release
 
 on:
