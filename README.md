@@ -71,9 +71,16 @@ Enable the docker in Settings -> Dockers -> BetterToolBox and Disable the defaul
 Right click a tool to open the subtools menu or enable long press to open the subtools menu.
 Left click, hold and drag the settings button to move the toolbox around when in floating mode.
 
+In Settings > Behaviour you can open the subtools menu on the left side of the button, and keep it open until you click somewhere else.
+
+Each tool group has its own keyboard shortcut. Set it in Settings > Configure Krita > Keyboard Shortcuts (search for "BetterToolbox").
+Press the shortcut to pick the group's tool. Press it again to cycle to the next tool in the group.
+Groups you add yourself appear in the shortcut list after you restart Krita.
+
 ## Uninstall
 
 Go to the main menu Settings > Manage Resources.<br>
 Click "Open Resources folder".<br>
 Go inside the pykrita folder.<br>
 Then delete the "BetterToolBox" folder and the bettertoolbox.desktop file.<br>
+Go back to the Resources folder, go inside the actions folder and delete the bettertoolbox.action file.<br>

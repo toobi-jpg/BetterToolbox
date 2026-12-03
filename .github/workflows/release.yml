@@ -1,0 +1,42 @@
+name: Release
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, closed]
+    branches: [main]
+
+permissions:
+  contents: write       # create the release and its tag
+  pull-requests: write  # comment on the pull request
+  issues: write         # add the "release" label
+
+jobs:
+  release:
+    if: startsWith(github.head_ref, 'release/') && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      # The plugin's updater compares the release tag with version.json, so they must match
+      - name: Check that version.json matches the title
+        if: github.event.action != 'closed' || github.event.pull_request.merged
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ github.event.pull_request.title }}
+          SHA: ${{ github.event.pull_request.merged && github.event.pull_request.merge_commit_sha || github.event.pull_request.head.sha }}
+        run: |
+          version=$(gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/contents/bettertoolbox/version.json?ref=$SHA" --jq .version)
+          if [ "v$version" != "$TITLE" ]; then
+            echo "::error::bettertoolbox/version.json has version $version, so the title must be v$version (it is: $TITLE)"
+            exit 1
+          fi
+
+      - uses: 5monkeys/monkey-release-action@d0722e201268bfe1c5a2ed338517dae798f13165 # v13
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          base_branch: main
+          head_branch: release/*
+          release_pattern: '^v\d+\.\d+\.\d+$'
+          tag_prefix: ''
+          # The repo does not let Actions approve pull requests, so the action comments instead.
+          # Its commit status would then always say "failure", so it is turned off.
+          approve_releases: false
+          create_status: false
