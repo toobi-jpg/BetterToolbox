@@ -3,6 +3,7 @@ class FlowLayout(QLayout):
     def __init__(self, parent = None, margin = 0, spacing = 10):
         super().__init__(parent)
         self.margin = margin
+        self.centered = True
         self.setContentsMargins(margin, margin, margin, margin)
         self.setSpacing(spacing)
         self.itemList = []
@@ -59,7 +60,7 @@ class FlowLayout(QLayout):
         y = area.y()
         for lineItems, totalLineWidth in lines:
             lineHeight = 0
-            x = area.x() + max(0, (area.width() - totalLineWidth) / 2)
+            x = area.x() + (max(0, (area.width() - totalLineWidth) / 2) if self.centered else 0)
             for item, hint in lineItems:
                 if not testOnly:
                     item.setGeometry(QRect(QPoint(int(x), y), hint))

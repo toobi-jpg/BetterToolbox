@@ -1,20 +1,17 @@
 import json
 import weakref
 from os import path
+from string import Template
 from bettertoolbox.qt_compat import *
 from krita import *
-from bettertoolbox.json_class import json_class
+from bettertoolbox.json_class import json_class, resource_dir
 from bettertoolbox import toolbuttons
 from bettertoolbox.toolbuttons import ToolButton
-from bettertoolbox.tool_categories import CategoryDict, ToolCategory, category_dictionary
+from bettertoolbox.tool_categories import ToolCategory, category_dictionary
 from bettertoolbox.flow_layout import FlowLayout
 from bettertoolbox.category_select import CategorySelect
-from bettertoolbox.add_tool import AddToolDialog
-DOCKER_actionName = "BetterToolbox"
 DOCKER_ID = "pykrita_bettertoolbox"
 jsonMethod = json_class()
-menu_delayValue = jsonMethod.loadJSON().get("delayValue", 200)
-menu_iconSizeValue = jsonMethod.loadJSON().get("iconSize", 18)
 
 # One docker exists per Krita window; settings changes must re-lay out all of them.
 _dockers = weakref.WeakSet()
@@ -65,9 +62,8 @@ class Menu(QMenu):
     def showEvent(self, event):
         super().showEvent(event)
         self.adjustSize()
-        data = jsonMethod.loadJSON()
-        self._stay_open = data.get("submenuStayOpen", False)
-        open_left = data.get("submenuSide", "Right") == "Left"
+        self._stay_open = jsonMethod.get("submenuStayOpen", False)
+        open_left = jsonMethod.get("submenuSide", "Right") == "Left"
         wh = self.parent_btn.windowHandle()
         if wh:
             self.windowHandle().setScreen(wh.screen())
@@ -131,7 +127,7 @@ class SettingsWidget(QWidget):
         self.layout.setContentsMargins(0, 0, 0, 0)
         self.layout.setSpacing(0)
 
-        self.original_data = jsonMethod.loadJSON().copy()
+        self.original_data = jsonMethod.look()
 
         self.tabs = QTabWidget()
         self.tab1 = QWidget()
@@ -145,17 +141,32 @@ class SettingsWidget(QWidget):
         self.tab3.layout = QVBoxLayout(self.tab3)
         self.tab3.layout.setContentsMargins(10, 10, 10, 10)
         self.tab3.layout.setSpacing(6)
-        self.tabs.addTab(self.tab1, "Tools")
-        self.tabs.addTab(self.tab2, "Layout")
-        self.tabs.addTab(self.tab3, "Behaviour")
-        self.category_select = CategorySelect()
+        self.tab2.setObjectName("page")
+        self.tab3.setObjectName("page")
+        # The longest page scrolls when the window or the screen is too small for it
+        self.tab3_scroll = QScrollArea()
+        self.tab3_scroll.setObjectName("pageScroll")
+        self.tab3_scroll.setWidgetResizable(True)
+        self.tab3_scroll.setWidget(self.tab3)
+        self.tabs.addTab(self.tab1, i18n("Tools"))
+        self.tabs.addTab(self.tab2, i18n("Layout"))
+        self.tabs.addTab(self.tab3_scroll, i18n("Behaviour"))
+        self.category_select = CategorySelect(self.current_look)
+        self.category_select.tools_changed.connect(self.on_preset_changed)
+        self.category_select.preset_left.connect(self.keep_look)
+        self.look_preset = self.category_select.preset_dropbox.currentText()
         self.tab1.layout.addWidget(self.category_select)
 
         data = self.original_data
 
+        self.look_notice = QLabel()
+        self.look_notice.setObjectName("note")
+        self.look_notice.setWordWrap(True)
+        self.tab2.layout.addWidget(self.look_notice)
+
         # ── Size Section ──
         size_header = QLabel("Size")
-        size_header.setStyleSheet("font-weight: bold; font-size: 11px; color: #aaa; padding: 2px 0;")
+        size_header.setObjectName("header")
         self.tab2.layout.addWidget(size_header)
 
         size_grid = QGridLayout()
@@ -164,36 +175,25 @@ class SettingsWidget(QWidget):
         size_grid.setHorizontalSpacing(6)
 
         icon_lbl = QLabel(i18n("Icon"))
-        icon_lbl.setStyleSheet("font-size: 11px;")
         self.iconSizeSlider = QSlider(Qt.Orientation.Horizontal)
         self.iconSizeSlider.setRange(10, 64)
-        self.iconSizeSlider.setValue(data.get("iconSize", 18))
-        self.iconSizeLabel = QLabel(f'{self.iconSizeSlider.value()}px')
+        self.iconSizeLabel = QLabel()
         self.iconSizeLabel.setMinimumWidth(28)
         self.iconSizeLabel.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.iconSizeLabel.setStyleSheet("font-size: 10px; color: #888;")
+        self.iconSizeLabel.setObjectName("value")
 
         btn_lbl = QLabel(i18n("Button"))
-        btn_lbl.setStyleSheet("font-size: 11px;")
         self.btnSizeSlider = QSlider(Qt.Orientation.Horizontal)
         self.btnSizeSlider.setRange(10, 80)
-        self.btnSizeSlider.setValue(data.get("btnSize", 28))
-        self.btnSizeLabel = QLabel(f'{self.btnSizeSlider.value()}px')
+        self.btnSizeLabel = QLabel()
         self.btnSizeLabel.setMinimumWidth(28)
         self.btnSizeLabel.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.btnSizeLabel.setStyleSheet("font-size: 10px; color: #888;")
+        self.btnSizeLabel.setObjectName("value")
 
         self.lockBtn = QToolButton()
         self.lockBtn.setFixedSize(24, 24)
-        icon = Application.icon("object-locked")
-        if icon.isNull():
-            self.lockBtn.setText("🔒")
-        else:
-            self.lockBtn.setIcon(icon)
         self.lockBtn.setCheckable(True)
-        self.lockBtn.setChecked(data.get("sizeLocked", True))
         self.lockBtn.setToolTip(i18n("Lock icon/button size ratio"))
-        self.size_offset = self.btnSizeSlider.value() - self.iconSizeSlider.value()
 
         self.iconSizeSlider.valueChanged.connect(self.on_icon_size_changed)
         self.btnSizeSlider.valueChanged.connect(self.on_btn_size_changed)
@@ -212,12 +212,12 @@ class SettingsWidget(QWidget):
         # ── Separator ──
         sep1 = QFrame()
         sep1.setFrameShape(QFrame.Shape.HLine)
-        sep1.setStyleSheet("color: rgba(255,255,255,15);")
+        sep1.setObjectName("separator")
         self.tab2.layout.addWidget(sep1)
 
         # ── Floating Section ──
         float_header = QLabel("Floating Layout")
-        float_header.setStyleSheet("font-weight: bold; font-size: 11px; color: #aaa; padding: 2px 0;")
+        float_header.setObjectName("header")
         self.tab2.layout.addWidget(float_header)
         self.float_header = float_header
 
@@ -225,14 +225,12 @@ class SettingsWidget(QWidget):
         spacing_row = QHBoxLayout()
         spacing_row.setContentsMargins(0, 0, 0, 0)
         spacing_lbl = QLabel(i18n("Spacing"))
-        spacing_lbl.setStyleSheet("font-size: 11px;")
         self.spacingSlider = QSlider(Qt.Orientation.Horizontal)
         self.spacingSlider.setRange(0, 30)
-        self.spacingSlider.setValue(data.get("spacing", 6))
-        self.spacingLabel = QLabel(f'{self.spacingSlider.value()}px')
+        self.spacingLabel = QLabel()
         self.spacingLabel.setMinimumWidth(28)
         self.spacingLabel.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.spacingLabel.setStyleSheet("font-size: 10px; color: #888;")
+        self.spacingLabel.setObjectName("value")
         self.spacingSlider.valueChanged.connect(self.on_spacing_changed)
         spacing_row.addWidget(spacing_lbl)
         spacing_row.addWidget(self.spacingSlider, 1)
@@ -245,21 +243,12 @@ class SettingsWidget(QWidget):
         orient_row = QHBoxLayout()
         orient_row.setContentsMargins(0, 0, 0, 0)
         orient_lbl = QLabel(i18n("Direction"))
-        orient_lbl.setStyleSheet("font-size: 11px;")
 
         self.orientationGroup = QButtonGroup(self)
         self.horizontalRadio = QRadioButton(i18n("Horizontal"))
         self.verticalRadio = QRadioButton(i18n("Vertical"))
-        self.horizontalRadio.setStyleSheet("font-size: 11px;")
-        self.verticalRadio.setStyleSheet("font-size: 11px;")
         self.orientationGroup.addButton(self.horizontalRadio)
         self.orientationGroup.addButton(self.verticalRadio)
-
-        orientation = data.get("orientation", "Horizontal")
-        if orientation == "Vertical":
-            self.verticalRadio.setChecked(True)
-        else:
-            self.horizontalRadio.setChecked(True)
 
         orient_row.addWidget(orient_lbl)
         orient_row.addStretch()
@@ -272,29 +261,21 @@ class SettingsWidget(QWidget):
         # ── Separator ──
         sep_color = QFrame()
         sep_color.setFrameShape(QFrame.Shape.HLine)
-        sep_color.setStyleSheet("color: rgba(255,255,255,15);")
+        sep_color.setObjectName("separator")
         self.tab2.layout.addWidget(sep_color)
         self.sep_color = sep_color
 
         # ── Color Section ──
         color_header = QLabel("Color")
-        color_header.setStyleSheet("font-weight: bold; font-size: 11px; color: #aaa; padding: 2px 0;")
+        color_header.setObjectName("header")
         self.tab2.layout.addWidget(color_header)
         self.color_header = color_header
 
         self.colorModeGroup = QButtonGroup(self)
         self.themeRadio = QRadioButton(i18n("Follow Krita theme"))
         self.customColorRadio = QRadioButton(i18n("Custom color"))
-        self.themeRadio.setStyleSheet("font-size: 11px;")
-        self.customColorRadio.setStyleSheet("font-size: 11px;")
         self.colorModeGroup.addButton(self.themeRadio)
         self.colorModeGroup.addButton(self.customColorRadio)
-
-        color_mode = data.get("colorMode", "theme")
-        if color_mode == "custom":
-            self.customColorRadio.setChecked(True)
-        else:
-            self.themeRadio.setChecked(True)
 
         color_radio_row = QHBoxLayout()
         color_radio_row.setContentsMargins(0, 0, 0, 0)
@@ -309,12 +290,9 @@ class SettingsWidget(QWidget):
         picker_row = QHBoxLayout()
         picker_row.setContentsMargins(18, 4, 0, 0)
         picker_lbl = QLabel(i18n("Button color"))
-        picker_lbl.setStyleSheet("font-size: 11px;")
-        self._custom_color = QColor(data.get("customColor", "#323232"))
         self.colorPickerBtn = QPushButton()
         self.colorPickerBtn.setFixedSize(60, 24)
         self.colorPickerBtn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._update_color_preview()
         self.colorPickerBtn.clicked.connect(self._pick_color)
         picker_row.addWidget(picker_lbl)
         picker_row.addWidget(self.colorPickerBtn)
@@ -324,30 +302,29 @@ class SettingsWidget(QWidget):
         self.tab2.layout.addWidget(self.colorPickerWidget)
 
         # Show/hide picker based on radio selection
-        self.colorPickerWidget.setVisible(self.customColorRadio.isChecked())
         self.customColorRadio.toggled.connect(self.colorPickerWidget.setVisible)
 
         self.floatingNotice = QLabel(i18n("⬆ Floating options appear when the toolbar is undocked."))
-        self.floatingNotice.setStyleSheet("color: #666; font-size: 10px; font-style: italic; padding: 4px 0;")
+        self.floatingNotice.setObjectName("note")
         self.floatingNotice.setWordWrap(True)
         self.tab2.layout.addWidget(self.floatingNotice)
 
         self.tab2.layout.addStretch()
+        self.load_look()
 
         # ── Behaviour Tab ──
 
         # ── Submenu Section ──
         submenu_header = QLabel("Submenu")
-        submenu_header.setStyleSheet("font-weight: bold; font-size: 11px; color: #aaa; padding: 2px 0;")
+        submenu_header.setObjectName("header")
         self.tab3.layout.addWidget(submenu_header)
 
         self.longPressCheckbox = QCheckBox(i18n("Activate submenu by long pressing on tool category"))
-        self.longPressCheckbox.setStyleSheet("font-size: 11px;")
         self.longPressCheckbox.setChecked(data.get("longPressSubmenu", False))
         self.tab3.layout.addWidget(self.longPressCheckbox)
 
-        longpress_hint = QLabel(i18n("When enabled, press and hold a tool button to open its submenu.\nUseful for pen tablet workflows where right-clicking is difficult."))
-        longpress_hint.setStyleSheet("color: #666; font-size: 10px; font-style: italic; padding: 4px 0 0 18px;")
+        longpress_hint = QLabel(i18n("When enabled, press and hold a tool button to open its submenu. Useful for pen tablet workflows where right-clicking is difficult."))
+        longpress_hint.setObjectName("hint")
         longpress_hint.setWordWrap(True)
         self.tab3.layout.addWidget(longpress_hint)
 
@@ -355,7 +332,6 @@ class SettingsWidget(QWidget):
         delay_row = QHBoxLayout()
         delay_row.setContentsMargins(18, 4, 0, 0)
         delay_lbl = QLabel(i18n("Hold duration"))
-        delay_lbl.setStyleSheet("font-size: 11px;")
         self.longPressDelaySlider = QSlider(Qt.Orientation.Horizontal)
         self.longPressDelaySlider.setRange(2, 10)
         self.longPressDelaySlider.setSingleStep(1)
@@ -363,7 +339,7 @@ class SettingsWidget(QWidget):
         self.longPressDelayLabel = QLabel(f'{self.longPressDelaySlider.value() * 100}ms')
         self.longPressDelayLabel.setMinimumWidth(36)
         self.longPressDelayLabel.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.longPressDelayLabel.setStyleSheet("font-size: 10px; color: #888;")
+        self.longPressDelayLabel.setObjectName("value")
         self.longPressDelaySlider.valueChanged.connect(
             lambda v: self.longPressDelayLabel.setText(f"{v * 100}ms")
         )
@@ -382,12 +358,9 @@ class SettingsWidget(QWidget):
         side_row = QHBoxLayout()
         side_row.setContentsMargins(0, 4, 0, 0)
         side_lbl = QLabel(i18n("Open submenu on the"))
-        side_lbl.setStyleSheet("font-size: 11px;")
         self.submenuSideGroup = QButtonGroup(self)
         self.submenuRightRadio = QRadioButton(i18n("Right"))
         self.submenuLeftRadio = QRadioButton(i18n("Left"))
-        self.submenuRightRadio.setStyleSheet("font-size: 11px;")
-        self.submenuLeftRadio.setStyleSheet("font-size: 11px;")
         self.submenuSideGroup.addButton(self.submenuRightRadio)
         self.submenuSideGroup.addButton(self.submenuLeftRadio)
         if data.get("submenuSide", "Right") == "Left":
@@ -400,98 +373,104 @@ class SettingsWidget(QWidget):
         side_row.addWidget(self.submenuLeftRadio)
         self.tab3.layout.addLayout(side_row)
 
-        side_hint = QLabel(i18n("Left keeps the submenu out from under a right-handed user's hand and stylus.\nThe submenu still opens on the other side when there is no room on the screen."))
-        side_hint.setStyleSheet("color: #666; font-size: 10px; font-style: italic; padding: 4px 0 0 18px;")
+        side_hint = QLabel(i18n("Left keeps the submenu out from under a right-handed user's hand and stylus. The submenu still opens on the other side when there is no room on the screen."))
+        side_hint.setObjectName("hint")
         side_hint.setWordWrap(True)
         self.tab3.layout.addWidget(side_hint)
 
         self.stayOpenCheckbox = QCheckBox(i18n("Keep submenu open until clicking elsewhere"))
-        self.stayOpenCheckbox.setStyleSheet("font-size: 11px;")
         self.stayOpenCheckbox.setChecked(data.get("submenuStayOpen", False))
         self.tab3.layout.addWidget(self.stayOpenCheckbox)
 
         stay_open_hint = QLabel(i18n("When disabled, the submenu closes as soon as the pointer leaves it."))
-        stay_open_hint.setStyleSheet("color: #666; font-size: 10px; font-style: italic; padding: 4px 0 0 18px;")
+        stay_open_hint.setObjectName("hint")
         stay_open_hint.setWordWrap(True)
         self.tab3.layout.addWidget(stay_open_hint)
 
         self.swapSubToolCheckbox = QCheckBox(i18n("Remember last used sub-tool per category"))
-        self.swapSubToolCheckbox.setStyleSheet("font-size: 11px;")
         self.swapSubToolCheckbox.setChecked(data.get("swapSubTool", True))
         self.tab3.layout.addWidget(self.swapSubToolCheckbox)
 
-        swap_hint = QLabel(i18n("When enabled, selecting a sub-tool from the submenu makes it\nthe visible button for that category."))
-        swap_hint.setStyleSheet("color: #666; font-size: 10px; font-style: italic; padding: 4px 0 0 18px;")
+        swap_hint = QLabel(i18n("When enabled, selecting a sub-tool from the submenu makes it the visible button for that category."))
+        swap_hint.setObjectName("hint")
         swap_hint.setWordWrap(True)
         self.tab3.layout.addWidget(swap_hint)
-
-        self.autoUpdateCheckbox = QCheckBox(i18n("Check for plugin updates on startup"))
-        self.autoUpdateCheckbox.setStyleSheet("font-size: 11px;")
-        self.autoUpdateCheckbox.setChecked(data.get("autoUpdate", True))
-        self.tab3.layout.addWidget(self.autoUpdateCheckbox)
-
-        update_hint = QLabel(i18n("When enabled, the plugin checks for updates on startup and prompts to install them."))
-        update_hint.setStyleSheet("color: #666; font-size: 10px; font-style: italic; padding: 4px 0 0 18px;")
-        update_hint.setWordWrap(True)
-        self.tab3.layout.addWidget(update_hint)
 
         # ── Separator ──
         sep_beh = QFrame()
         sep_beh.setFrameShape(QFrame.Shape.HLine)
-        sep_beh.setStyleSheet("color: rgba(255,255,255,15);")
+        sep_beh.setObjectName("separator")
         self.tab3.layout.addWidget(sep_beh)
 
         # ── Floating Section ──
         float_beh_header = QLabel("Floating")
-        float_beh_header.setStyleSheet("font-weight: bold; font-size: 11px; color: #aaa; padding: 2px 0;")
+        float_beh_header.setObjectName("header")
         self.tab3.layout.addWidget(float_beh_header)
 
         self.followWindowCheckbox = QCheckBox(i18n("Follow Krita window position when floating"))
-        self.followWindowCheckbox.setStyleSheet("font-size: 11px;")
         self.followWindowCheckbox.setChecked(data.get("followKritaWindow", False))
         self.tab3.layout.addWidget(self.followWindowCheckbox)
 
-        follow_hint = QLabel(i18n("When enabled, the floating toolbar maintains its position relative to\nthe Krita window. Moving Krita to another monitor will bring the toolbar along."))
-        follow_hint.setStyleSheet("color: #666; font-size: 10px; font-style: italic; padding: 4px 0 0 18px;")
+        follow_hint = QLabel(i18n("When enabled, the floating toolbar maintains its position relative to the Krita window. Moving Krita to another monitor will bring the toolbar along."))
+        follow_hint.setObjectName("hint")
         follow_hint.setWordWrap(True)
         self.tab3.layout.addWidget(follow_hint)
 
         # ── Separator ──
         sep_beh2 = QFrame()
         sep_beh2.setFrameShape(QFrame.Shape.HLine)
-        sep_beh2.setStyleSheet("color: rgba(255,255,255,15);")
+        sep_beh2.setObjectName("separator")
         self.tab3.layout.addWidget(sep_beh2)
 
         # ── Tooltips Section ──
         tooltip_header = QLabel("Tooltips")
-        tooltip_header.setStyleSheet("font-weight: bold; font-size: 11px; color: #aaa; padding: 2px 0;")
+        tooltip_header.setObjectName("header")
         self.tab3.layout.addWidget(tooltip_header)
 
         self.showShortcutsCheckbox = QCheckBox(i18n("Show keyboard shortcuts in tooltips"))
-        self.showShortcutsCheckbox.setStyleSheet("font-size: 11px;")
         self.showShortcutsCheckbox.setChecked(data.get("showShortcuts", True))
         self.tab3.layout.addWidget(self.showShortcutsCheckbox)
 
         shortcut_hint = QLabel(i18n("Displays the assigned keyboard shortcut next to each tool name."))
-        shortcut_hint.setStyleSheet("color: #666; font-size: 10px; font-style: italic; padding: 4px 0 0 18px;")
+        shortcut_hint.setObjectName("hint")
         shortcut_hint.setWordWrap(True)
         self.tab3.layout.addWidget(shortcut_hint)
 
         # ── Separator ──
         sep_beh3 = QFrame()
         sep_beh3.setFrameShape(QFrame.Shape.HLine)
-        sep_beh3.setStyleSheet("color: rgba(255,255,255,15);")
+        sep_beh3.setObjectName("separator")
         self.tab3.layout.addWidget(sep_beh3)
 
         # ── Group Shortcuts Section ──
-        group_keys_header = QLabel("Group Shortcuts")
-        group_keys_header.setStyleSheet("font-weight: bold; font-size: 11px; color: #aaa; padding: 2px 0;")
+        group_keys_header = QLabel("Group and Preset Shortcuts")
+        group_keys_header.setObjectName("header")
         self.tab3.layout.addWidget(group_keys_header)
 
-        group_keys_hint = QLabel(i18n("Each group has a shortcut you can set in Settings > Configure Krita > Keyboard Shortcuts\n(search for \"BetterToolbox\"). Press it to pick the group's tool; press it again to cycle to the next tool in the group.\nNew groups appear in the shortcut list after you restart Krita."))
-        group_keys_hint.setStyleSheet("color: #666; font-size: 10px; font-style: italic; padding: 4px 0 0 0;")
+        group_keys_hint = QLabel(i18n("Each group and each preset has a shortcut you can set in Settings > Configure Krita > Keyboard Shortcuts (search for \"BetterToolbox\"). A group's shortcut picks its tool; press it again to cycle to the next tool in the group. A preset's shortcut puts that preset in the toolbox. New groups and presets appear in the shortcut list after you restart Krita."))
+        group_keys_hint.setObjectName("note")
         group_keys_hint.setWordWrap(True)
         self.tab3.layout.addWidget(group_keys_hint)
+
+        # ── Separator ──
+        sep_beh4 = QFrame()
+        sep_beh4.setFrameShape(QFrame.Shape.HLine)
+        sep_beh4.setObjectName("separator")
+        self.tab3.layout.addWidget(sep_beh4)
+
+        # ── Updates Section ──
+        updates_header = QLabel("Updates")
+        updates_header.setObjectName("header")
+        self.tab3.layout.addWidget(updates_header)
+
+        self.autoUpdateCheckbox = QCheckBox(i18n("Check for plugin updates on startup"))
+        self.autoUpdateCheckbox.setChecked(data.get("autoUpdate", True))
+        self.tab3.layout.addWidget(self.autoUpdateCheckbox)
+
+        update_hint = QLabel(i18n("When enabled, the plugin checks for updates on startup and prompts to install them."))
+        update_hint.setObjectName("hint")
+        update_hint.setWordWrap(True)
+        self.tab3.layout.addWidget(update_hint)
 
         self.tab3.layout.addStretch()
 
@@ -501,7 +480,7 @@ class SettingsWidget(QWidget):
         footer = QHBoxLayout()
         footer.setContentsMargins(10, 6, 10, 8)
         version_label = QLabel(f"BetterToolbox v{get_local_version() or '?'}")
-        version_label.setStyleSheet("color: #666; font-size: 10px;")
+        version_label.setObjectName("value")
         footer.addWidget(version_label)
         footer.addStretch()
         self.cancelButton = QPushButton(i18n("Cancel"))
@@ -515,6 +494,54 @@ class SettingsWidget(QWidget):
         footer.addWidget(self.acceptButton)
         self.layout.addLayout(footer)
         self.setLayout(self.layout)
+
+    def load_look(self):
+        """Show the size, layout and color of the selected preset."""
+        look = jsonMethod.look(self.look_preset)
+        self.look_notice.setText(i18n("The preset '%s' has its own size, layout, color and place.") % self.look_preset)
+        self.is_float = look.get("place", {}).get("floating", self.docker.isFloating())
+        self.lockBtn.setChecked(False)  # or one size slider moves the other
+        self.iconSizeSlider.setValue(look.get("iconSize", 18))
+        self.btnSizeSlider.setValue(look.get("btnSize", 28))
+        self.lockBtn.setChecked(look.get("sizeLocked", True))
+        self.on_lock_toggled(self.lockBtn.isChecked())
+        self.spacingSlider.setValue(look.get("spacing", 6))
+        vertical = look.get("orientation", "Horizontal") == "Vertical"
+        (self.verticalRadio if vertical else self.horizontalRadio).setChecked(True)
+        custom = look.get("colorMode", "theme") == "custom"
+        (self.customColorRadio if custom else self.themeRadio).setChecked(True)
+        self._custom_color = QColor(look.get("customColor", "#323232"))
+        self._update_color_preview()
+        self.iconSizeLabel.setText(f"{self.iconSizeSlider.value()}px")
+        self.btnSizeLabel.setText(f"{self.btnSizeSlider.value()}px")
+        self.spacingLabel.setText(f"{self.spacingSlider.value()}px")
+        self.update_visibility()
+
+    def current_look(self):
+        """The look in the controls, and the place of the preset it belongs to."""
+        look = jsonMethod.get("preset_looks", {}).get(self.look_preset, {})
+        if self.iconSizeSlider.value() != jsonMethod.look(self.look_preset).get("iconSize", 18):
+            look.get("place", {}).pop("size", None)  # the saved width was for the old icon size
+        look.update({
+            "iconSize": self.iconSizeSlider.value(),
+            "btnSize": self.btnSizeSlider.value(),
+            "sizeLocked": self.lockBtn.isChecked(),
+            "spacing": self.spacingSlider.value(),
+            "orientation": "Vertical" if self.verticalRadio.isChecked() else "Horizontal",
+            "colorMode": "custom" if self.customColorRadio.isChecked() else "theme",
+            "customColor": self._custom_color.name(QColor.NameFormat.HexArgb)
+        })
+        return look
+
+    def keep_look(self):
+        """Another preset is about to show: keep the changes to this one (Cancel drops them)."""
+        jsonMethod.update_dict({"preset_looks": {**jsonMethod.get("preset_looks", {}), self.look_preset: self.current_look()}})
+
+    def on_preset_changed(self):
+        name = self.category_select.preset_dropbox.currentText()
+        if name != self.look_preset:
+            self.look_preset = name
+            self.load_look()
 
     def cancelSettings(self):
         self.parentWidget().reject()
@@ -539,7 +566,8 @@ class SettingsWidget(QWidget):
             self.btnSizeSlider.blockSignals(True)
             new_btn = max(self.btnSizeSlider.minimum(), min(self.btnSizeSlider.maximum(), value + self.size_offset))
             self.btnSizeSlider.setValue(new_btn)
-            self.btnSizeLabel.setText(f"{new_btn}px")
+            if self.btnSizeSlider.isEnabled():  # while docked the label says "auto"
+                self.btnSizeLabel.setText(f"{new_btn}px")
             self.btnSizeSlider.blockSignals(False)
 
     def on_btn_size_changed(self, value):
@@ -569,8 +597,7 @@ class SettingsWidget(QWidget):
             self._update_color_preview()
 
     def update_visibility(self):
-        is_float = self.docker.isFloating()
-        show_float = is_float
+        show_float = self.is_float
         self.float_header.setVisible(show_float)
         self.orientationWidget.setVisible(show_float)
         self.spacingWidget.setVisible(show_float)
@@ -587,11 +614,7 @@ class SettingsWidget(QWidget):
     def updateSettingsAccept(self):
         self.category_select.save_preset(show_msg=False)
         jsonMethod.update_dict({
-            "iconSize": self.iconSizeSlider.value(),
-            "btnSize": self.btnSizeSlider.value(),
-            "sizeLocked": self.lockBtn.isChecked(),
-            "spacing": self.spacingSlider.value(),
-            "orientation": "Vertical" if self.verticalRadio.isChecked() else "Horizontal",
+            "preset_looks": {**jsonMethod.get("preset_looks", {}), self.look_preset: self.current_look()},
             "longPressSubmenu": self.longPressCheckbox.isChecked(),
             "longPressDelay": self.longPressDelaySlider.value() * 100,
             "submenuSide": "Left" if self.submenuLeftRadio.isChecked() else "Right",
@@ -599,70 +622,103 @@ class SettingsWidget(QWidget):
             "swapSubTool": self.swapSubToolCheckbox.isChecked(),
             "showShortcuts": self.showShortcutsCheckbox.isChecked(),
             "autoUpdate": self.autoUpdateCheckbox.isChecked(),
-            "followKritaWindow": self.followWindowCheckbox.isChecked(),
-            "colorMode": "custom" if self.customColorRadio.isChecked() else "theme",
-            "customColor": self._custom_color.name(QColor.NameFormat.HexArgb)
+            "followKritaWindow": self.followWindowCheckbox.isChecked()
         })
         toolbuttons.load_tool_list()
         write_action_file()
         self.parentWidget().accept()
         relayout_all_dockers()
 
-DIALOG_STYLE = """
-QDialog {
-    background: #2b2b2b;
+_DIALOG_STYLE = Template("""
+QDialog, QWidget#page {
+    background: $window;
+}
+QLabel, QCheckBox, QRadioButton {
+    color: $text;
+}
+QWidget#page QLabel, QWidget#page QCheckBox, QWidget#page QRadioButton {
+    font-size: 11px;
+}
+QWidget#page QLabel#header {
+    font-weight: bold;
+    color: $header;
+    padding: 2px 0;
+}
+QWidget#page QLabel#hint, QWidget#page QLabel#note {
+    color: $hint;
+    font-size: 10px;
+    font-style: italic;
+    padding: 4px 0;
+}
+QWidget#page QLabel#hint {
+    padding-left: 18px;
+}
+QLabel#title {
+    color: $accent;
+    font-weight: bold;
+    font-size: 13px;
+}
+QLabel#value, QWidget#page QLabel#value {
+    color: $hint;
+    font-size: 10px;
+}
+QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled {
+    color: $hint;
+}
+QFrame#separator {
+    color: $border;
 }
 QTabWidget::pane {
-    border: 1px solid #3a3a3a;
+    border: 1px solid $border;
     border-radius: 4px;
-    background: #2b2b2b;
+    background: $window;
 }
 QTabBar::tab {
-    background: #333;
-    color: #aaa;
+    background: $tab;
+    color: $header;
     padding: 6px 18px;
     border-top-left-radius: 4px;
     border-top-right-radius: 4px;
     margin-right: 2px;
 }
 QTabBar::tab:selected {
-    background: #2b2b2b;
-    color: #ddd;
-    border-bottom: 2px solid #5599dd;
+    background: $window;
+    color: $text;
+    border-bottom: 2px solid $accent;
 }
 QSlider::groove:horizontal {
     height: 4px;
-    background: #444;
+    background: $groove;
     border-radius: 2px;
 }
 QSlider::handle:horizontal {
-    background: #5599dd;
+    background: $accent;
     width: 12px;
     height: 12px;
     margin: -4px 0;
     border-radius: 6px;
 }
 QSlider::handle:horizontal:hover {
-    background: #66aaee;
+    background: $accent_hover;
 }
 QPushButton {
-    background: #3a3a3a;
-    color: #ccc;
-    border: 1px solid #4a4a4a;
+    background: $button;
+    color: $button_text;
+    border: 1px solid $button_border;
     border-radius: 4px;
     padding: 4px 12px;
 }
 QPushButton:hover {
-    background: #454545;
-    border-color: #5599dd;
+    background: $button_hover;
+    border-color: $accent;
 }
-QPushButton:default {
-    background: #3a5577;
-    border-color: #5599dd;
-    color: #eee;
+QPushButton:default, QPushButton#updateBtn {
+    background: $primary;
+    border-color: $accent;
+    color: $primary_text;
 }
-QPushButton:default:hover {
-    background: #4a6688;
+QPushButton:default:hover, QPushButton#updateBtn:hover {
+    background: $primary_hover;
 }
 QRadioButton {
     spacing: 4px;
@@ -672,18 +728,29 @@ QRadioButton::indicator {
     height: 12px;
 }
 QComboBox {
-    background: #333;
-    border: 1px solid #4a4a4a;
+    background: $field;
+    border: 1px solid $button_border;
     border-radius: 3px;
     padding: 3px 6px;
-    color: #ccc;
+    color: $button_text;
 }
 QComboBox:hover {
-    border-color: #5599dd;
+    border-color: $accent;
+}
+QTextBrowser {
+    background: $notes;
+    color: $button_text;
+    border: 1px solid $border;
+    border-radius: 4px;
+    padding: 8px;
 }
 QScrollArea {
-    border: 1px solid #3a3a3a;
+    border: 1px solid $border;
     border-radius: 4px;
+}
+QScrollArea#pageScroll {
+    border: none;
+    background: transparent;
 }
 QToolButton {
     background: transparent;
@@ -692,13 +759,29 @@ QToolButton {
     padding: 2px;
 }
 QToolButton:hover {
-    background: rgba(255,255,255,15);
-    border-color: #4a4a4a;
+    background: $tool_hover;
+    border-color: $button_border;
 }
-"""
+""")
+
+_DARK_DIALOG = dict(
+    window="#2b2b2b", text="#ddd", header="#aaa", hint="#999", border="#3a3a3a", tab="#333", groove="#444",
+    accent="#5599dd", accent_hover="#66aaee", button="#3a3a3a", button_text="#ccc", button_border="#4a4a4a",
+    button_hover="#454545", primary="#3a5577", primary_text="#eee", primary_hover="#4a6688", field="#333",
+    notes="#202020", tool_hover="rgba(255,255,255,15)")
+_LIGHT_DIALOG = dict(
+    window="#f0f0f0", text="#222", header="#555", hint="#666", border="#c8c8c8", tab="#dedede", groove="#c4c4c4",
+    accent="#2f78c4", accent_hover="#4a90dc", button="#e4e4e4", button_text="#222", button_border="#b4b4b4",
+    button_hover="#ececec", primary="#2f78c4", primary_text="#fff", primary_hover="#4a90dc", field="#fff",
+    notes="#fff", tool_hover="rgba(0,0,0,20)")
+
+def dialog_style():
+    """The look of the plugin's windows: dark, or light when Krita uses a light theme."""
+    light = QApplication.palette().color(QPalette.ColorRole.Window).lightness() >= 128
+    return _DIALOG_STYLE.substitute(_LIGHT_DIALOG if light else _DARK_DIALOG)
 
 # Settings writes these as you edit (Add Tool, preset switch); Cancel puts them back
-_TOOL_SETTING_DEFAULTS = {"presets": {}, "active_preset": "Default", "custom_tools": []}
+_TOOL_SETTING_DEFAULTS = {"presets": {}, "preset_looks": {}, "active_preset": "Default", "custom_tools": []}
 
 class SDialog(QDialog):
     def __init__(self, docker):
@@ -706,18 +789,28 @@ class SDialog(QDialog):
         self.docker = docker
         data = jsonMethod.loadJSON()
         self._tools_snapshot = {k: data.get(k, d) for k, d in _TOOL_SETTING_DEFAULTS.items()}
-        self.setWindowTitle("BetterToolBox Settings")
+        self.setWindowTitle(i18n("BetterToolbox Settings"))
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
-        self.setMinimumSize(680, 540)
-        self.setStyleSheet(DIALOG_STYLE)
+        self.setMinimumSize(600, 360)
+        screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+        self.resize(680, min(740, screen.availableGeometry().height() - 60))
+        self.setStyleSheet(dialog_style())
         SLayout = QVBoxLayout(self)
         SLayout.setContentsMargins(6, 6, 6, 0)
         self.settings_widget = SettingsWidget(self, docker)
+        self.settings_widget.category_select.preset_saved.connect(self._keep_preset)
         SLayout.addWidget(self.settings_widget)
 
-    def exec(self):
-        self.settings_widget.update_visibility()
-        return super().exec()
+    def _keep_preset(self, name):
+        """The user saved, reset or removed this preset: Cancel must not undo that."""
+        data = jsonMethod.loadJSON()
+        for key in ("presets", "preset_looks"):
+            saved, kept = data.get(key, {}), dict(self._tools_snapshot[key])
+            kept.pop(name, None)
+            if name in saved:
+                kept[name] = saved[name]
+            self._tools_snapshot[key] = kept
+        self._tools_snapshot["active_preset"] = data.get("active_preset", "Default")
 
     def reject(self):
         # Cancel, Esc and the title-bar X all land here: drop unsaved tool/preset edits
@@ -729,6 +822,9 @@ class SDialog(QDialog):
         relayout_all_dockers()
         super().reject()
 
+_DOCK_AREAS = {"Left": Qt.DockWidgetArea.LeftDockWidgetArea, "Right": Qt.DockWidgetArea.RightDockWidgetArea,
+               "Top": Qt.DockWidgetArea.TopDockWidgetArea, "Bottom": Qt.DockWidgetArea.BottomDockWidgetArea}
+
 class UpdateDialog(QDialog):
     def __init__(self, parent, remote_version, release_notes):
         super().__init__(parent)
@@ -736,77 +832,39 @@ class UpdateDialog(QDialog):
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.setMinimumSize(520, 380)
         self.resize(550, 420)
-        
-        self.setStyleSheet("""
-            QDialog {
-                background: #2b2b2b;
-                color: #ddd;
-            }
-            QLabel {
-                color: #ddd;
-            }
-            QTextBrowser {
-                background: #202020;
-                color: #ccc;
-                border: 1px solid #3a3a3a;
-                border-radius: 4px;
-                padding: 8px;
-                font-family: sans-serif;
-            }
-            QPushButton {
-                background-color: #3e3e3e;
-                border: 1px solid #555;
-                border-radius: 4px;
-                color: #ddd;
-                padding: 6px 16px;
-                min-width: 80px;
-            }
-            QPushButton:hover {
-                background-color: #4f4f4f;
-                border-color: #666;
-            }
-            QPushButton:pressed {
-                background-color: #2b2b2b;
-            }
-            QPushButton#updateBtn {
-                background-color: #3a6dae;
-                border-color: #4a7ebe;
-                font-weight: bold;
-            }
-            QPushButton#updateBtn:hover {
-                background-color: #477fc4;
-                border-color: #5b92d6;
-            }
-        """)
-        
+        self.setStyleSheet(dialog_style())
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
-        
+
         header = QLabel(i18n(f"A new version of BetterToolbox ({remote_version}) is available!"))
-        header.setStyleSheet("font-weight: bold; font-size: 13px; color: #5599dd;")
+        header.setObjectName("title")
         layout.addWidget(header)
-        
-        notes_lbl = QLabel(i18n("Release notes & changes:"))
-        notes_lbl.setStyleSheet("color: #aaa; font-size: 11px;")
-        layout.addWidget(notes_lbl)
-        
+
+        layout.addWidget(QLabel(i18n("Release notes & changes:")))
+
         self.notes_browser = QTextBrowser()
-        self.notes_browser.setPlainText(release_notes)
+        self.notes_browser.setOpenExternalLinks(True)
+        if hasattr(self.notes_browser, "setMarkdown"):  # Qt 5.14 and later
+            self.notes_browser.setMarkdown(release_notes)
+        else:
+            self.notes_browser.setPlainText(release_notes)
         layout.addWidget(self.notes_browser)
-        
+
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
-        
+
         self.cancel_btn = QPushButton(i18n("Later"))
         self.cancel_btn.clicked.connect(self.reject)
-        
+
         self.update_btn = QPushButton(i18n("Update Now"))
         self.update_btn.setObjectName("updateBtn")
         self.update_btn.clicked.connect(self.accept)
-        
-        btn_layout.addWidget(self.cancel_btn)
-        btn_layout.addWidget(self.update_btn)
+
+        for btn in (self.cancel_btn, self.update_btn):
+            btn.setAutoDefault(False)  # opens by itself: a stray Enter must not press anything
+            btn_layout.addWidget(btn)
         layout.addLayout(btn_layout)
 
 class bettertoolbox(QDockWidget):
@@ -819,7 +877,7 @@ class bettertoolbox(QDockWidget):
             _tk_style = TKStyle("fusion")
         
         self.setFloating(False)
-        self.setWindowTitle('BetterToolBox')
+        self.setWindowTitle('BetterToolbox')
         # Must be set before the floating window is first created: Qt6 only gives a window an alpha
         # channel at creation time (Qt5 applied it live). Has no visible effect while docked.
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -849,7 +907,7 @@ class bettertoolbox(QDockWidget):
 
         self.settings_btn = ActionButton(
             ["settings-configure", "preferences-system", "system-settings", "applications-system", "system-run", "configure"],
-            i18n("BetterToolBox Settings"),
+            i18n("BetterToolbox Settings"),
             self.open_settings
         )
         self.settings_btn.setStyle(_tk_style)
@@ -868,6 +926,11 @@ class bettertoolbox(QDockWidget):
         self._drag_timer.timeout.connect(self._start_drag)
         self._is_dragging = False
         self._applying_styles = False
+        self._dock_shape = None
+        self._pending_shape = None
+        self._preset = None  # the preset in the toolbox now
+        self._hidden_preset = None  # the one that was in it when Krita hid all dockers
+        self._moving = False
 
         # Window-follow tracking state
         self._krita_window_offset = None
@@ -898,6 +961,7 @@ class bettertoolbox(QDockWidget):
         self.dockLocationChanged.connect(self.on_dock_location_changed)
         QTimer.singleShot(0, self.activate_layout.emit)
         QTimer.singleShot(300, self._install_tool_watcher)
+        QTimer.singleShot(300, self._watch_dockers_action)
         QTimer.singleShot(500, self._clamp_to_screen)
         QTimer.singleShot(1000, self.check_for_updates)
 
@@ -906,11 +970,19 @@ class bettertoolbox(QDockWidget):
 
     def _refresh_enabled(self):
         try:
-            enabled = len(Krita.instance().documents()) > 0
+            has_document = len(Krita.instance().documents()) > 0
             for tb in self._views.values():
-                tb.setEnabled(enabled)
+                action = Application.action(tb.actionName)
+                # Commands such as New or Open work without a document
+                is_command = action is not None and not action.isCheckable() and not self._is_tool(tb.actionName)
+                tb.setEnabled(has_document or (is_command and action.isEnabled()))
         except RuntimeError:
             pass  # this docker's window was closed
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange and self.isFloating():
+            QTimer.singleShot(0, self.safe_relayout)  # the floating buttons take their color from Krita's theme
 
     def safe_relayout(self):
         try:
@@ -944,6 +1016,81 @@ class bettertoolbox(QDockWidget):
                 btn.setStyleSheet("")
         self.setupLayout()
 
+    def place(self):
+        """Where the toolbox is, for go_to()."""
+        qwin = self._own_qwindow()
+        if self.isFloating():
+            offset = self.pos() - qwin.pos()
+            return {"floating": True, "offset": [offset.x(), offset.y()]}
+        area = qwin.dockWidgetArea(self)
+        place = {"floating": False, "area": next((n for n, a in _DOCK_AREAS.items() if a == area), "Left")}
+        tabs = [t for t in qwin.tabifiedDockWidgets(self) if t.isVisible()]
+        if tabs:
+            place["tab"] = tabs[0].objectName()
+        elif self.isVisible():
+            geo, sideways = self.geometry(), self.is_horizontal_dock()
+            place["size"] = geo.height() if sideways else geo.width()
+            # Does it share its column (at the top or bottom: its row) with another docker?
+            for other in qwin.findChildren(QDockWidget):
+                if other is self or not other.isVisible() or other.isFloating() or qwin.dockWidgetArea(other) != area:
+                    continue
+                o = other.geometry()
+                if (o.top() <= geo.bottom() and geo.top() <= o.bottom()) if sideways else (
+                        o.left() <= geo.right() and geo.left() <= o.right()):
+                    place["stacked"] = True
+        return place
+
+    def _on_dockers_toggled(self, shown):
+        """Krita hides or shows all dockers. It shows them where they were, but the preset may be another one now."""
+        if not shown:
+            self._hidden_preset = self._preset
+        elif self._hidden_preset not in (None, self._preset):
+            # Leaving canvas-only mode, Krita puts the dockers back a second time after a moment
+            for delay in (0, 700):
+                QTimer.singleShot(delay, self._return_to_place)
+
+    def _return_to_place(self):
+        self._preset = ""  # the next layout moves the toolbox to its place
+        self.safe_relayout()
+
+    def _watch_dockers_action(self):
+        try:
+            for menu in self._own_qwindow().findChildren(QMenu):
+                for action in menu.actions():
+                    if action.objectName() == "view_toggledockers":
+                        action.toggled.connect(self._on_dockers_toggled)
+                        return
+        except RuntimeError:
+            pass  # this docker's window was closed
+
+    def go_to(self, place):
+        """Put the toolbox where place() found it."""
+        qwin = self._own_qwindow()
+        self._moving = True  # each step below would lay out the toolbox
+        try:
+            self.setFloating(place["floating"])
+            if place["floating"]:
+                self.move(qwin.pos() + QPoint(*place["offset"]))
+                return
+            now = self.place()
+            if any(now.get(k) != place.get(k) for k in ("area", "tab", "stacked")):
+                self._dock(qwin, place)
+            if "size" in place:
+                self._dock_shape = None  # this layout must not shrink it to one column
+        finally:
+            self._moving = False
+
+    def _dock(self, qwin, place):
+        area = _DOCK_AREAS[place["area"]]
+        other = qwin.findChild(QDockWidget, place["tab"]) if "tab" in place else None
+        if other is not None and other.isVisible() and not other.isFloating() and qwin.dockWidgetArea(other) == area:
+            qwin.tabifyDockWidget(other, self)
+            return
+        # At the end of its side, in a column (at the top or bottom: a row) of its own or below the other dockers.
+        # Not next to a certain docker: splitDockWidget() makes both vanish when that one has a closed tab.
+        column = (place["area"] in ("Left", "Right")) != ("stacked" in place or "tab" in place)
+        qwin.addDockWidget(area, self, Qt.Orientation.Horizontal if column else Qt.Orientation.Vertical)
+
     def _start_drag(self):
         if self._drag_start_pos is not None:
             self._is_dragging = True
@@ -955,10 +1102,15 @@ class bettertoolbox(QDockWidget):
             return
         win_rect = qwin.geometry()
         dock_margin = 40
-        if cursor.x() <= win_rect.left() + dock_margin or cursor.x() >= win_rect.right() - dock_margin:
+        near_window = win_rect.adjusted(-dock_margin, 0, dock_margin, 0).contains(cursor)
+        in_the_middle = win_rect.adjusted(dock_margin, 0, -dock_margin, 0).contains(cursor)
+        # A drop on another monitor stays there, even right beside the window
+        same_screen = qwin.windowHandle().screen().geometry().contains(cursor)
+        if near_window and same_screen and not in_the_middle:
             self.setFloating(False)
 
     def open_settings(self):
+        jsonMethod.update_dict({"preset_looks": looks_with_place(self)})
         dialog = SDialog(self)
         dialog.exec()
 
@@ -970,13 +1122,24 @@ class bettertoolbox(QDockWidget):
         ac = Application.action(actionName)
         if ac:
             ac.trigger()
-            if ac.isCheckable() and isinstance(sender, ToolButton):
-                sender.setChecked(ac.isChecked())
+            if isinstance(sender, ToolButton):
+                if ac.isCheckable():
+                    sender.setChecked(ac.isChecked())
+                elif not self._is_tool(actionName):
+                    # The click highlighted the command, but the highlight belongs to the active tool
+                    self._clear_highlight()
+                    self._sync_active_tool()
 
     def _toggle_action(self, actionName):
         """The Krita action if it is an on/off mode rather than a tool (tool actions aren't checkable)."""
         action = Application.action(actionName)
         return action if action is not None and action.isCheckable() else None
+
+    def _is_tool(self, actionName):
+        """False for commands and on/off modes. They can't be the active tool, so they are never highlighted as one."""
+        if not self._toolbox_buttons:
+            return self._toggle_action(actionName) is None  # Krita's tools aren't known yet
+        return actionName in self._toolbox_buttons
 
     def linkMenu(self, menu=None):
         subMenu = menu if menu is not None else self.sender()
@@ -992,19 +1155,9 @@ class bettertoolbox(QDockWidget):
             swap_sub_tool = data.get("swapSubTool", True)
             for key in category.ToolButtons:
                 toolBtn = category.ToolButtons[key]
-                toolIcon = toolBtn.icon()
-                toolText = toolBtn.displayName()
+                toolBtn._load_icon()  # Krita's theme may have changed since its icon was loaded
                 toolName = toolBtn.actionName
-                if toolIcon.isNull():
-                    action = Application.action(toolName)
-                    if action and not action.icon().isNull():
-                        toolIcon = action.icon()
-                        toolBtn.setIcon(toolIcon)
-                    else:
-                        toolIcon = Application.icon(toolBtn.iconName)
-                        if not toolIcon.isNull():
-                            toolBtn.setIcon(toolIcon)
-                toolAction = QAction(toolIcon, toolText, subMenu)
+                toolAction = QAction(toolBtn.icon(), toolBtn.displayName(), subMenu)
                 try:
                     krita_action = Application.action(toolName)
                     if krita_action and show_shortcuts:
@@ -1017,12 +1170,15 @@ class bettertoolbox(QDockWidget):
                     toolAction.triggered.connect(self.swapToolButton)
                 subMenu.addAction(toolAction)
         else:
+            show_shortcuts = jsonMethod.get("showShortcuts", True)
             for action in subMenu.actions():
-                if action.icon().isNull():
-                    actionName = action.objectName()
-                    krita_action = Application.action(actionName)
-                    if krita_action and not krita_action.icon().isNull():
-                        action.setIcon(krita_action.icon())
+                krita_action = Application.action(action.objectName())
+                if krita_action is None:
+                    continue
+                if action.icon().isNull() and not krita_action.icon().isNull():
+                    action.setIcon(krita_action.icon())
+                if show_shortcuts:
+                    action.setShortcut(krita_action.shortcut())  # may have changed in Krita's settings
         for action in subMenu.actions():
             action.setIconVisibleInMenu(True)
         subMenu.adjustSize()
@@ -1032,8 +1188,13 @@ class bettertoolbox(QDockWidget):
         if not sender:
             return
         model = next((tb for tb in toolbuttons.ToolList if tb.actionName == sender.objectName()), None)
-        if model is not None:
-            self._promote(model)
+        if model is None:
+            return
+        if not self._is_tool(model.actionName):
+            active = self._active_tool_id()
+            if any(tb.actionName == active and tb.category == model.category for tb in toolbuttons.ToolList):
+                return  # a command can't take the place of the active tool
+        self._promote(model)
 
     def _promote(self, model):
         """Make model the visible button of its category (re-laying out if needed) and highlight it."""
@@ -1044,7 +1205,7 @@ class bettertoolbox(QDockWidget):
             model.isMain = "1"
             self.activate_layout.emit()
         view = self._views.get(model)
-        if view is not None and not view.isChecked():
+        if view is not None and not view.isChecked() and self._is_tool(model.actionName):
             view.setChecked(True)
 
     def toggle_standard_toolbox(self):
@@ -1076,7 +1237,7 @@ class bettertoolbox(QDockWidget):
             a = 220
             hover = base.lighter(130)
             hr, hg, hb = hover.red(), hover.green(), hover.blue()
-            checked = base.darker(120)
+            checked = palette.color(QPalette.ColorRole.Highlight)  # like the active tool in the docked toolbox
             cr, cg, cb = checked.red(), checked.green(), checked.blue()
             br_c = base.darker(150)
             br_r, br_g, br_b = br_c.red(), br_c.green(), br_c.blue()
@@ -1107,7 +1268,7 @@ class bettertoolbox(QDockWidget):
 
     def _apply_floating_styles_impl(self):
         is_float = self.isFloating()
-        data = jsonMethod.loadJSON()
+        data = jsonMethod.look()
         spacing = data.get("spacing", 6)
 
         self.tools_layout.setSpacing(spacing if is_float else 6)
@@ -1141,6 +1302,7 @@ class bettertoolbox(QDockWidget):
 
             self.widget.setStyleSheet("")
             self.widget.layout().setSizeConstraint(QLayout.SizeConstraint.SetDefaultConstraint)
+            self.widget.setMaximumSize(16777215, 16777215)  # SetFixedSize left the size of the floating bar
             for btn in self.tools_container.findChildren(QToolButton):
                 btn.setStyleSheet("")
                 btn.setMinimumSize(0, 0)
@@ -1186,6 +1348,15 @@ class bettertoolbox(QDockWidget):
     def setupLayout(self):
         from bettertoolbox import toolbuttons
 
+        if self._moving:
+            return
+        data = jsonMethod.look()
+        old_preset, self._preset = self._preset, data.get("active_preset", "Default")
+        # The first layout leaves the toolbox where Krita put it
+        place = data.get("place") if old_preset not in (None, self._preset) else None
+        if place:
+            self.go_to(place)
+
         if hasattr(self, 'tools_layout') and self.tools_layout is not None:
             while self.tools_layout.count():
                 item = self.tools_layout.takeAt(0)
@@ -1198,8 +1369,8 @@ class bettertoolbox(QDockWidget):
         while self.main_layout.count():
             self.main_layout.takeAt(0)
 
-        data = jsonMethod.loadJSON()
         is_float = self.isFloating()
+        top_or_bottom = self.is_horizontal_dock()
         orientation = data.get("orientation", "Horizontal")
         if not is_float:
             orientation = "Vertical"
@@ -1216,10 +1387,9 @@ class bettertoolbox(QDockWidget):
                 self.tools_layout = QHBoxLayout()
                 self.tools_layout.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         else:
-            self.tools_layout = FlowLayout(spacing=spacing if is_float else 6)
-            
-            is_horizontal = self.is_horizontal_dock()
-            if is_horizontal:
+            self.tools_layout = FlowLayout(spacing=6)
+            self.tools_layout.centered = not top_or_bottom
+            if top_or_bottom:
                 self.main_layout.setDirection(QBoxLayout.Direction.LeftToRight)
             else:
                 self.main_layout.setDirection(QBoxLayout.Direction.TopToBottom)
@@ -1228,7 +1398,8 @@ class bettertoolbox(QDockWidget):
         self.tools_layout.setSpacing(spacing if is_float else 6)
         self.tools_container.setLayout(self.tools_layout)
 
-        self.main_layout.addWidget(self.tools_container)
+        # Docked at the top or bottom, the tools need the whole width to stand in one row
+        self.main_layout.addWidget(self.tools_container, 1 if top_or_bottom else 0)
 
         category_dictionary.categories.clear()
         for model in toolbuttons.ToolList:
@@ -1306,7 +1477,8 @@ class bettertoolbox(QDockWidget):
         if is_float:
             self.tools_layout.addWidget(self.settings_btn)
         else:
-            self.main_layout.addStretch(1)
+            if not top_or_bottom:
+                self.main_layout.addStretch(1)
             self.main_layout.addWidget(self.toolbox_btn)
             self.main_layout.addWidget(self.settings_btn)
 
@@ -1322,7 +1494,25 @@ class bettertoolbox(QDockWidget):
         self.setMaximumSize(16777215, 16777215)
         self.apply_floating_styles()
 
-        self._deferred_resize(btnSize)
+        # Docked, the toolbox shrinks to one column when it was moved or got a new button size. Otherwise it
+        # keeps the width the user gave it (first layout: the width Krita saved).
+        shape = (is_float, top_or_bottom, btnSize)
+        qwin = self._own_qwindow()
+        tabbed = not is_float and qwin is not None and bool(qwin.tabifiedDockWidgets(self))
+        if not is_float and self._dock_shape not in (None, shape) and not tabbed:
+            self._deferred_resize(btnSize)
+            self._pending_shape = shape
+            # Release the maximum size after the layout settles. Docking lays out more than once, so the
+            # new shape counts only from then on.
+            QTimer.singleShot(200, lambda: self._release_max_size(shape))
+        else:
+            if is_float:
+                self._deferred_resize(btnSize)
+            elif place and "size" in place:
+                direction = Qt.Orientation.Vertical if top_or_bottom else Qt.Orientation.Horizontal
+                qwin.resizeDocks([self], [place["size"]], direction)
+            self._dock_shape = shape
+            self._pending_shape = None
 
         self._refresh_enabled()
         QTimer.singleShot(0, self._sync_active_tool)
@@ -1345,25 +1535,17 @@ class bettertoolbox(QDockWidget):
             if self.is_horizontal_dock():
                 self.setMaximumHeight(ideal_size)
                 self.widget.setMaximumHeight(ideal_size)
-                # Release the max height after layout settles
-                QTimer.singleShot(200, self._release_max_height)
             else:
                 self.setMaximumWidth(ideal_size)
                 self.widget.setMaximumWidth(ideal_size)
-                # Release the max width after layout settles
-                QTimer.singleShot(200, self._release_max_width)
 
-    def _release_max_width(self):
+    def _release_max_size(self, shape):
         try:
-            self.setMaximumWidth(16777215)
-            self.widget.setMaximumWidth(16777215)
-        except RuntimeError:
-            pass
-
-    def _release_max_height(self):
-        try:
-            self.setMaximumHeight(16777215)
-            self.widget.setMaximumHeight(16777215)
+            if not self.isFloating():
+                self.setMaximumSize(16777215, 16777215)
+                self.widget.setMaximumSize(16777215, 16777215)
+                if self._pending_shape == shape:  # no other preset came in between
+                    self._dock_shape = shape
         except RuntimeError:
             pass
 
@@ -1427,8 +1609,7 @@ class bettertoolbox(QDockWidget):
         """Install an event filter on the Krita main window to track move events."""
         try:
             self._remove_window_tracker()
-            data = jsonMethod.loadJSON()
-            if not data.get("followKritaWindow", False):
+            if not jsonMethod.get("followKritaWindow", False):
                 return
             if not self.isFloating():
                 return
@@ -1524,6 +1705,7 @@ class bettertoolbox(QDockWidget):
                 except (RuntimeError, TypeError):
                     pass
                 btn.toggled.connect(self._on_krita_tool_toggled)
+            self._refresh_enabled()  # now it is known which buttons are tools
             if not self._toolbox_buttons:
                 if self._tool_watch_retries < 10:
                     self._tool_watch_retries += 1
@@ -1592,7 +1774,7 @@ class bettertoolbox(QDockWidget):
             return
         self._syncing_tool = True
         try:
-            if target.isMain != "1" and not jsonMethod.loadJSON().get("swapSubTool", True):
+            if target.isMain != "1" and not jsonMethod.get("swapSubTool", True):
                 self._clear_highlight()
                 return
             self._promote(target)
@@ -1622,8 +1804,7 @@ class bettertoolbox(QDockWidget):
 
     def _on_long_press(self, btn):
         """Show submenu if long-press-submenu is enabled."""
-        data = jsonMethod.loadJSON()
-        if not data.get("longPressSubmenu", False):
+        if not jsonMethod.get("longPressSubmenu", False):
             return
         if hasattr(btn, '_subMenu') and btn._subMenu:
             btn._lp_active = True
@@ -1645,8 +1826,7 @@ class bettertoolbox(QDockWidget):
     def check_for_updates(self):
         global _update_check_started
         try:
-            data = jsonMethod.loadJSON()
-            if not data.get("autoUpdate", True) or _update_check_started:
+            if not jsonMethod.get("autoUpdate", True) or _update_check_started:
                 return
             _update_check_started = True
             self.nam = QNetworkAccessManager(self)
@@ -1666,8 +1846,8 @@ class bettertoolbox(QDockWidget):
                 response = json.loads(bytes(reply.readAll()).decode('utf-8'))
                 tag_name = response.get("tag_name", "1.0.0")
                 remote_version = tag_name.lstrip('v')
-                release_notes = response.get("body", "")
-                
+                release_notes = response.get("body") or ""
+
                 local_version = get_local_version() or "1.1.1"
                 if self.is_newer_version(local_version, remote_version):
                     self.check_release_compat(tag_name, remote_version, release_notes)
@@ -1725,7 +1905,8 @@ class bettertoolbox(QDockWidget):
             # Fetch the tagged release source code archive
             url = QUrl(f"https://github.com/toobi-jpg/BetterToolbox/archive/refs/tags/{tag_name}.zip")
             req = QNetworkRequest(url)
-            req.setTransferTimeout(60000)
+            if hasattr(req, "setTransferTimeout"):  # Qt 5.15 and later
+                req.setTransferTimeout(60000)
             self.download_nam.setRedirectPolicy(QNetworkRequest.RedirectPolicy.NoLessSafeRedirectPolicy)
             self.download_nam.get(req)
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -1780,7 +1961,6 @@ class bettertoolbox(QDockWidget):
             with open(version_path, 'r', encoding='utf-8') as f:
                 if not self.is_compatible_release(json.load(f)):
                     raise ValueError("This release does not support this version of Krita.")
-            self._merge_user_settings(path.join(plugin_dir, "data.json"), path.join(staging_dir, "data.json"))
 
             # Swap whole folders, so a failure never leaves a half-updated plugin behind
             shutil.rmtree(backup_dir, ignore_errors=True)
@@ -1790,7 +1970,6 @@ class bettertoolbox(QDockWidget):
             except OSError:
                 os.replace(backup_dir, plugin_dir)
                 raise
-            json_class._cached_data = None  # the in-memory cache predates the merge; reload before the next save
             if desktop_data is not None:
                 desktop_path = path.join(pykrita_path, "bettertoolbox.desktop")
                 with open(desktop_path + ".update", "wb") as f:
@@ -1805,29 +1984,6 @@ class bettertoolbox(QDockWidget):
             shutil.rmtree(staging_dir, ignore_errors=True)
             QMessageBox.critical(self, i18n("Update Failed"), i18n(f"Error extracting update: {str(e)}"))
 
-    def _merge_user_settings(self, user_path, new_path):
-        """Carry the user's settings into the new release, adding any keys/presets it introduces."""
-        try:
-            with open(user_path, 'r', encoding='utf-8') as f:
-                user_settings = json.load(f)
-        except (OSError, ValueError):
-            return  # No usable user settings: keep the release defaults
-        default_settings = {}
-        try:
-            with open(new_path, 'r', encoding='utf-8') as f:
-                default_settings = json.load(f)
-        except (OSError, ValueError):
-            pass
-        for key, val in default_settings.items():
-            if key not in user_settings:
-                user_settings[key] = val
-            elif key == "presets":
-                for p_name, p_val in val.items():
-                    if p_name not in user_settings["presets"]:
-                        user_settings["presets"][p_name] = p_val
-        with open(new_path, 'w', encoding='utf-8') as f:
-            json.dump(user_settings, f, indent=4, sort_keys=True)
-
     def eventFilter(self, obj, event):
         # Handle own resize/show events to clamp floating toolbar to screen bounds dynamically
         if obj == self:
@@ -1839,10 +1995,8 @@ class bettertoolbox(QDockWidget):
         # Long-press detection for tool buttons
         if isinstance(obj, ToolButton) and self.tools_container.isAncestorOf(obj):
             if event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
-                data = jsonMethod.loadJSON()
-                if data.get("longPressSubmenu", False) and hasattr(obj, '_lp_timer'):
-                    delay = data.get("longPressDelay", 400)
-                    obj._lp_timer.setInterval(delay)
+                if jsonMethod.get("longPressSubmenu", False) and hasattr(obj, '_lp_timer'):
+                    obj._lp_timer.setInterval(jsonMethod.get("longPressDelay", 400))
                     obj._lp_timer.start()
                     obj._lp_active = False
             elif event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
@@ -1905,17 +2059,55 @@ def group_names():
                 names.append(category)
     return names
 
-def cycle_tool_group(category):
-    """Run a group shortcut in the docker of the active Krita window."""
+def preset_names():
+    """The built-in preset and every saved one."""
+    return list(dict.fromkeys(["Default", *jsonMethod.get("presets", {})]))
+
+def active_docker():
+    """The docker of the active Krita window."""
     win = Krita.instance().activeWindow()
     qwin = win.qwindow() if win else None
     for docker in list(_dockers):
         try:
             if docker._own_qwindow() is qwin:
-                docker.cycle_group(category)
-                return
+                return docker
         except RuntimeError:
             pass  # this docker's window was closed
+    return None
+
+def cycle_tool_group(category):
+    """Run a group shortcut."""
+    docker = active_docker()
+    if docker is not None:
+        docker.cycle_group(category)
+
+def looks_with_place(docker):
+    """The looks of all presets, with the place where the active one is now."""
+    looks = jsonMethod.get("preset_looks", {})
+    active = jsonMethod.get("active_preset", "Default")
+    if docker._preset == active:  # after quick key presses the toolbox may not be there yet
+        look, place = looks.setdefault(active, {}), docker.place()
+        saved = look.get("place", {})
+        # A hidden toolbox doesn't know its width and neighbors: keep the saved ones when it is still on that side
+        if docker.isVisible() or any(saved.get(k) != place.get(k) for k in ("floating", "area")):
+            look["place"] = place
+    return looks
+
+def switch_preset(name):
+    """Run a preset shortcut: put the preset in the toolbox, and show the toolbox if it is hidden."""
+    if name not in preset_names():
+        return  # removed since Krita started
+    docker = active_docker()
+    if jsonMethod.get("active_preset", "Default") != name:
+        updates = {"active_preset": name}
+        if docker is not None:
+            updates["preset_looks"] = looks_with_place(docker)
+        jsonMethod.update_dict(updates)
+        toolbuttons.load_tool_list()
+        relayout_all_dockers()
+    if docker is not None:
+        docker.show()
+        docker.raise_()  # it may be behind another docker's tab
 
 def group_action_id(name):
     # Hex keeps any group name (spaces, symbols, non-Latin text) a safe and unique action id
@@ -1923,6 +2115,17 @@ def group_action_id(name):
 
 def group_action_text(name):
     return i18n("BetterToolbox: %s group") % name
+
+def preset_action_id(name):
+    return "bettertoolbox_preset_" + name.encode("utf-8").hex()
+
+def preset_action_text(name):
+    return i18n("BetterToolbox: %s preset") % name
+
+def shortcut_actions():
+    """(id, text, function) of every shortcut the plugin offers."""
+    return ([(group_action_id(n), group_action_text(n), lambda n=n: cycle_tool_group(n)) for n in group_names()]
+            + [(preset_action_id(n), preset_action_text(n), lambda n=n: switch_preset(n)) for n in preset_names()])
 
 _ACTION_FILE = """<?xml version="1.0" encoding="UTF-8"?>
 <ActionCollection version="2" name="Scripts">
@@ -1947,17 +2150,17 @@ _ACTION_ENTRY = """        <Action name="{id}">
 """
 
 def write_action_file():
-    """List every group in <resources>/actions/bettertoolbox.action.
+    """List every group and preset in <resources>/actions/bettertoolbox.action.
 
     Krita only shows an action in Keyboard Shortcuts (and only restores its saved key) when an
-    .action file names it, and it reads those files at startup: new groups show up after a restart.
+    .action file names it, and it reads those files at startup: new ones show up after a restart.
     """
     import os
     from xml.sax.saxutils import escape
-    actions = "".join(_ACTION_ENTRY.format(id=group_action_id(n), text=escape(group_action_text(n)))
-                      for n in group_names())
+    actions = "".join(_ACTION_ENTRY.format(id=action_id, text=escape(text))
+                      for action_id, text, _ in shortcut_actions())
     content = _ACTION_FILE.format(actions=actions)
-    file_path = path.join(Krita.getAppDataLocation(), "actions", "bettertoolbox.action")
+    file_path = path.join(resource_dir(), "actions", "bettertoolbox.action")
     try:
         with open(file_path, "r", encoding="utf-8") as f:
             if f.read() == content:
@@ -1970,13 +2173,13 @@ def write_action_file():
             f.write(content)
         os.replace(file_path + ".tmp", file_path)
     except OSError:
-        pass  # read-only resource folder: the group shortcuts just stay out of Keyboard Shortcuts
+        pass  # read-only resource folder: the shortcuts just stay out of Keyboard Shortcuts
 
-def add_group_actions(window):
-    """Create a shortcut action for each group (an empty menu location keeps them out of the menus)."""
-    for name in group_names():
-        action = window.createAction(group_action_id(name), group_action_text(name), "")
-        action.triggered.connect(lambda checked=False, n=name: cycle_tool_group(n))
+def add_shortcut_actions(window):
+    """Create an action for each shortcut (an empty menu location keeps them out of the menus)."""
+    for action_id, text, run in shortcut_actions():
+        action = window.createAction(action_id, text, "")
+        action.triggered.connect(lambda checked=False, run=run: run())
 
 class BetterToolboxExtension(Extension):
     def __init__(self, parent):
@@ -1986,7 +2189,7 @@ class BetterToolboxExtension(Extension):
         write_action_file()
 
     def createActions(self, window):
-        add_group_actions(window)
+        add_shortcut_actions(window)
 
 instance = Krita.instance()
 extension = BetterToolboxExtension(instance)

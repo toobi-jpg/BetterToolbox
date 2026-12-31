@@ -12,6 +12,7 @@ class AddToolDialog(QDialog):
         self.search_bar.textChanged.connect(self.filter_actions)
         self.layout.addWidget(self.search_bar)
         self.list_widget = QListWidget()
+        self.list_widget.itemDoubleClicked.connect(self.save_tool)
         self.layout.addWidget(self.list_widget)
         self.group_layout = QHBoxLayout()
         self.group_label = QLabel(i18n("Assign to Group:"))
@@ -28,7 +29,7 @@ class AddToolDialog(QDialog):
         self.group_layout.addWidget(self.group_label)
         self.group_layout.addWidget(self.group_input)
         self.layout.addLayout(self.group_layout)
-        self.show_no_icon_checkbox = QCheckBox(i18n("Show all tools"))
+        self.show_no_icon_checkbox = QCheckBox(i18n("Also show actions without an icon"))
         self.show_no_icon_checkbox.setChecked(False)
         self.show_no_icon_checkbox.stateChanged.connect(self.populate_actions)
         self.layout.addWidget(self.show_no_icon_checkbox)
@@ -46,14 +47,14 @@ class AddToolDialog(QDialog):
         self.list_widget.clear()
         self.actions_data.clear()
         show_all = self.show_no_icon_checkbox.isChecked()
-        for action in Application.actions():
-            if not action.objectName():
-                continue
+        blank = QPixmap(24, 24)  # keeps the names in line where an action has no icon
+        blank.fill(Qt.GlobalColor.transparent)
+        named = [(a.text().replace("&", "").strip() or a.objectName(), a) for a in Application.actions() if a.objectName()]
+        for name, action in sorted(named, key=lambda n: n[0].lower()):
             icon = action.icon()
             if not show_all and icon.isNull():
                 continue
-            name = action.text().replace("&", "")
-            desc = action.toolTip()
+            desc = action.toolTip().strip()
             self.actions_data.append({
                 "actionName": action.objectName(),
                 "name": name,
@@ -62,11 +63,13 @@ class AddToolDialog(QDialog):
                 "haystack": (name + "\x1f" + desc).lower(),  # separator no search text can span
             })
             item = QListWidgetItem()
-            item.setIcon(icon)
-            text = f"{name}"
-            if desc and desc != name:
-                text += f" - {desc}"
-            item.setText(text)
+            item.setIcon(QIcon(blank) if icon.isNull() else icon)
+            # Most descriptions are the name again, with the shortcut
+            if desc.startswith(name):
+                name = desc
+            elif desc:
+                name += f" {desc}" if desc.startswith("(") else f" - {desc}"
+            item.setText(name)
             item.setData(Qt.ItemDataRole.UserRole, action.objectName())
             self.list_widget.addItem(item)
         self.filter_actions(self.search_bar.text())

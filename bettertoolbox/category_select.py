@@ -3,8 +3,8 @@ from bettertoolbox.qt_compat import *
 from krita import *
 from bettertoolbox.json_class import json_class
 
-# Icon picker entries are expensive to build (scans every action); compute them once per session
-_icon_choices = None
+# Icon picker entries are expensive to build (scans every action): keep them, per theme because the icons differ
+_icon_choices = {}
 
 
 def _start_drag_distance_reached(widget, event):
@@ -43,13 +43,13 @@ class IconSelectorDialog(QDialog):
         self.populate_icons()
         
     def populate_icons(self):
-        global _icon_choices
-        if _icon_choices is None:
-            _icon_choices = self._collect_icons()
+        theme = QApplication.palette().color(QPalette.ColorRole.Window).name()
+        if theme not in _icon_choices:
+            _icon_choices[theme] = self._collect_icons()
         row = 0
         col = 0
         max_cols = 10
-        for name, icon in _icon_choices:
+        for name, icon in _icon_choices[theme]:
             btn = QToolButton()
             btn.setIcon(icon)
             btn.setIconSize(QSize(24, 24))
@@ -79,19 +79,19 @@ class IconSelectorDialog(QDialog):
             "view-sidetree", "view-list-icons", "view-list-details", "system-settings", "applications-system"
         ]
         
-        icon_set = set(known_names)
-        for a in actions:
-            if not a.icon().isNull() and a.objectName():
-                icon_set.add(a.objectName())
-                
+        action_names = {a.objectName() for a in actions if not a.icon().isNull() and a.objectName()}
+
         choices = []
-        for name in sorted(icon_set):
+        images = []  # many actions share an icon: offer each picture once
+        for name in known_names + sorted(action_names.difference(known_names)):
             icon = Application.icon(name)
             if icon.isNull():
                 action = Application.action(name)
                 if action and not action.icon().isNull():
                     icon = action.icon()
-            if not icon.isNull():
+            image = icon.pixmap(24, 24).toImage()
+            if not icon.isNull() and image not in images:
+                images.append(image)
                 choices.append((name, icon))
         return choices
 
@@ -116,20 +116,23 @@ class IconSelectorDialog(QDialog):
 
 class CategorySelect(QWidget):
     tools_changed = pyqtSignal()
-    def __init__(self):
+    preset_left = pyqtSignal()  # the user is choosing another preset
+    preset_saved = pyqtSignal(str)  # the user saved, reset or removed the preset with this name
+    def __init__(self, current_look):
         super().__init__()
+        self.current_look = current_look  # returns the look to save with a preset
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.setLayout(QVBoxLayout())
         self.preset_layout = QHBoxLayout()
         self.preset_label = QLabel(i18n("Active Preset:"))
         self.preset_dropbox = QComboBox()
+        self.remove_preset_btn = QPushButton()
         self.refresh_presets()
         self.preset_dropbox.currentTextChanged.connect(self.on_preset_changed)
         self.save_preset_btn = QPushButton(i18n("Save Preset"))
         self.save_preset_btn.clicked.connect(lambda: self.save_preset())
         self.save_preset_as_btn = QPushButton(i18n("Save As..."))
         self.save_preset_as_btn.clicked.connect(self.save_preset_as)
-        self.remove_preset_btn = QPushButton(i18n("Remove Preset"))
         self.remove_preset_btn.clicked.connect(self.remove_preset)
         self.preset_layout.addWidget(self.preset_label)
         self.preset_layout.addWidget(self.preset_dropbox)
@@ -172,6 +175,16 @@ class CategorySelect(QWidget):
         else:
             self.preset_dropbox.setCurrentText(active)
         self.preset_dropbox.blockSignals(False)
+        self.name_remove_button()
+    def name_remove_button(self):
+        # The Default preset can't be removed, only set back to the built-in tools
+        is_default = self.preset_dropbox.currentText() == "Default"
+        self.remove_preset_btn.setText(i18n("Reset Preset") if is_default else i18n("Remove Preset"))
+    def add_row(self, category):
+        container = Container(category)
+        self.containers[category] = container
+        self.subtool_column.addWidget(
+            GroupRow(category, container, self.subtool_column, self.open_add_tool_dialog, self.remove_category))
     def rebuild_rows(self):
         while self.subtool_column.count():
             item = self.subtool_column.takeAt(0)
@@ -185,10 +198,7 @@ class CategorySelect(QWidget):
                 ordered_categories.append(t.category)
         self.containers = {}
         for category in ordered_categories:
-            container = Container(category)
-            self.containers[category] = container
-            row = GroupRow(category, container, self.subtool_column, self.open_add_tool_dialog, self.remove_category)
-            self.subtool_column.addWidget(row)
+            self.add_row(category)
         for ToolBtn in sorted(ToolList, key=lambda t: t.isMain != "1"):
             tool_panel = ToolPanel(ToolBtn)
             if ToolBtn.category in self.containers:
@@ -200,11 +210,14 @@ class CategorySelect(QWidget):
     def on_preset_changed(self, index=None):
         preset_name = self.preset_dropbox.currentText()
         if not preset_name: return
+        if index is not None:
+            self.preset_left.emit()
         jm = json_class()
         jm.update_dict({"active_preset": preset_name})
         from bettertoolbox import toolbuttons
         toolbuttons.ToolList = toolbuttons.load_tool_list()
         self.rebuild_rows()
+        self.name_remove_button()
         self.tools_changed.emit()
     def save_preset_as(self):
         name, ok = QInputDialog.getText(self, i18n("Save Preset As"), i18n("Preset name:"))
@@ -251,15 +264,19 @@ class CategorySelect(QWidget):
         data = jm.loadJSON()
         presets = data.get("presets", {})
         presets[preset_name] = new_tool_data
-        jm.update_dict({"presets": presets, "active_preset": preset_name})
+        updates = {"presets": presets, "active_preset": preset_name}
+        if show_msg:
+            updates["preset_looks"] = {**data.get("preset_looks", {}), preset_name: self.current_look()}
+        jm.update_dict(updates)
         self.refresh_presets()
         self.tools_changed.emit()
         if show_msg:
+            self.preset_saved.emit(preset_name)
             QMessageBox.information(self, i18n("Saved"), i18n("Preset '%s' saved.") % preset_name)
     def remove_preset(self):
         preset_name = self.preset_dropbox.currentText()
-        if not preset_name or preset_name == "Default":
-            QMessageBox.warning(self, i18n("Cannot Remove"), i18n("You cannot remove the 'Default' preset."))
+        if preset_name == "Default":
+            self.reset_default_preset()
             return
         reply = QMessageBox.question(self, i18n("Confirm Delete"), 
                                      i18n("Are you sure you want to delete the preset '%s'?") % preset_name,
@@ -270,18 +287,32 @@ class CategorySelect(QWidget):
             presets = data.get("presets", {})
             if preset_name in presets:
                 del presets[preset_name]
-                jm.update_dict({"presets": presets, "active_preset": "Default"})
+                looks = data.get("preset_looks", {})
+                looks.pop(preset_name, None)
+                jm.update_dict({"presets": presets, "preset_looks": looks, "active_preset": "Default"})
                 self.refresh_presets()
                 self.on_preset_changed()
+                self.preset_saved.emit(preset_name)
                 QMessageBox.information(self, i18n("Deleted"), i18n("Preset '%s' has been deleted.") % preset_name)
+    def reset_default_preset(self):
+        reply = QMessageBox.question(self, i18n("Reset Preset"),
+                                     i18n("Set the 'Default' preset back to the built-in tools?"),
+                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        if reply == QMessageBox.StandardButton.Yes:
+            from bettertoolbox.toolbuttons import get_default_tools
+            jm = json_class()
+            jm.update_dict({"presets": {**jm.get("presets", {}), "Default": get_default_tools()}})
+            self.on_preset_changed()
+            self.preset_saved.emit("Default")
     def add_new_category(self):
         text, ok = QInputDialog.getText(self, i18n("New Group"), i18n("Enter new group name:"))
         text = text.strip()
-        if ok and text and text not in self.containers:
-            new_container = Container(text)
-            self.containers[text] = new_container
-            row = GroupRow(text, new_container, self.subtool_column, self.open_add_tool_dialog, self.remove_category)
-            self.subtool_column.addWidget(row)
+        if not ok or not text:
+            return
+        if text in self.containers:
+            QMessageBox.warning(self, i18n("New Group"), i18n("There is already a group with this name."))
+            return
+        self.add_row(text)
     def remove_category(self, category):
         if category in self.containers:
             del self.containers[category]
@@ -292,8 +323,13 @@ class CategorySelect(QWidget):
         dialog = AddToolDialog(self, default_group=target_group)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             from bettertoolbox import toolbuttons
+            groups = list(self.containers)
             toolbuttons.ToolList = toolbuttons.load_tool_list()
             self.rebuild_rows()
+            # Groups that are still empty aren't in the tool list
+            for category in groups:
+                if category not in self.containers:
+                    self.add_row(category)
             self.tools_changed.emit()
         dialog.deleteLater()
     def rowDragEnterEvent(self, event):
@@ -350,6 +386,11 @@ class GroupRow(QFrame):
         self.main_layout.setContentsMargins(4, 4, 4, 4)
         self.handle = DragHandle(self)
         self.main_layout.addWidget(self.handle)
+        name_label = QLabel()
+        name_label.setFixedWidth(84)
+        name_label.setText(name_label.fontMetrics().elidedText(category, Qt.TextElideMode.ElideRight, 84))
+        name_label.setToolTip(category)
+        self.main_layout.addWidget(name_label)
         self.main_layout.addWidget(container)
         self.add_btn = QToolButton()
         self.add_btn.setIcon(Application.icon("list-add"))
@@ -458,6 +499,7 @@ class ToolPanel(QToolButton):
     def __init__(self, tool_btn):
         super().__init__()
         self.tool_btn = tool_btn
+        tool_btn._load_icon()  # its icon is from the theme Krita had when the button was made
         self.setIcon(tool_btn.icon())
         self.setToolTip(tool_btn.displayName())
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)

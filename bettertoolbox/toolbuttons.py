@@ -32,7 +32,7 @@ class ToolButton(QToolButton):
         return krita_display_name(self.actionName, self.toolName)
     def updateToolTip(self, showShortcut=None):
         if showShortcut is None:
-            showShortcut = json_class().loadJSON().get("showShortcuts", True)
+            showShortcut = json_class().get("showShortcuts", True)
         name = self.displayName()
         if showShortcut:
             try:
@@ -49,6 +49,10 @@ class ToolButton(QToolButton):
         super().changeEvent(event)
         if event.type() == QEvent.Type.LanguageChange:
             self.updateToolTip()
+    def event(self, event):
+        if event.type() == QEvent.Type.ToolTip:
+            self.updateToolTip()  # its shortcut may have changed in Krita's settings
+        return super().event(event)
     def _load_icon(self):
         import os
         from bettertoolbox.qt_compat import QIcon
@@ -75,17 +79,16 @@ class ToolButton(QToolButton):
     def updateIconSize(self, iconSize=None, btnSize=None):
         if iconSize is None or btnSize is None:
             jm = json_class()
-            data = jm.loadJSON()
             if iconSize is None:
-                iconSize = data.get("iconSize", 18)
+                iconSize = jm.get("iconSize", 18)
             if btnSize is None:
-                btnSize = data.get("btnSize", 28)
-                
+                btnSize = jm.get("btnSize", 28)
+
         self.setFixedSize(QSize(btnSize, btnSize))
         self.setIconSize(QSize(iconSize, iconSize))
         self.repaint()
 def get_default_tools():
-    return [
+    tools = [
         {"actionName": "KritaTransform/KisToolMove", "toolName": "Move Tool", "icon": "krita_tool_move", "category": "Move", "isMain": "1"},
         {"actionName": "KisToolTransform", "toolName": "Transform Tool", "icon": "krita_tool_transform", "category": "Move", "isMain": "0"},
         {"actionName": "KisToolSelectRectangular", "toolName": "Rectangular Selection", "icon": "tool_rect_selection", "category": "Marquee", "isMain": "1"},
@@ -105,6 +108,7 @@ def get_default_tools():
         {"actionName": "KisToolPencil", "toolName": "Freehand Path", "icon": "krita_tool_freehandvector", "category": "Brush", "isMain": "0"},
         {"actionName": "erase_action", "toolName": "Set eraser mode", "icon": "erase_action", "category": "Erase", "isMain": "1"},
         {"actionName": "KritaFill/KisToolFill", "toolName": "Fill Tool", "icon": "krita_tool_color_fill", "category": "Fill", "isMain": "1"},
+        {"actionName": "KisToolEncloseAndFill", "toolName": "Enclose and Fill Tool", "icon": "krita_tool_enclose_and_fill", "category": "Fill", "isMain": "0"},
         {"actionName": "KritaFill/KisToolGradient", "toolName": "Gradient Tool", "icon": "krita_tool_gradient", "category": "Fill", "isMain": "0"},
         {"actionName": "KritaShape/KisToolLazyBrush", "toolName": "Colorize Brush", "icon": "krita_tool_lazybrush", "category": "Fill", "isMain": "0"},
         {"actionName": "KisToolPath", "toolName": "Bezier Tool", "icon": "krita_draw_path", "category": "Pen", "isMain": "1"},
@@ -113,6 +117,7 @@ def get_default_tools():
         {"actionName": "KarbonCalligraphyTool", "toolName": "Calligraphy", "icon": "calligraphy", "category": "Text", "isMain": "0"},
         {"actionName": "InteractionTool", "toolName": "Select Shape", "icon": "select", "category": "PathSelect", "isMain": "1"},
         {"actionName": "PathTool", "toolName": "Edit Shape Tool", "icon": "shape_handling", "category": "PathSelect", "isMain": "0"},
+        {"actionName": "KritaShape/KisToolKnife", "toolName": "Comic Panel Editing Tool", "icon": "tool_comic_panel", "category": "PathSelect", "isMain": "0"},
         {"actionName": "KritaShape/KisToolRectangle", "toolName": "Rectangle Tool", "icon": "krita_tool_rectangle", "category": "Shape", "isMain": "1"},
         {"actionName": "KritaShape/KisToolEllipse", "toolName": "Ellipse Tool", "icon": "krita_tool_ellipse", "category": "Shape", "isMain": "0"},
         {"actionName": "KisToolPolygon", "toolName": "Polygon Tool", "icon": "krita_tool_polygon", "category": "Shape", "isMain": "0"},
@@ -123,6 +128,9 @@ def get_default_tools():
         {"actionName": "KisAssistantTool", "toolName": "Assistant Tool", "icon": "krita_tool_assistant", "category": "Reference", "isMain": "0"},
         {"actionName": "ZoomTool", "toolName": "Zoom Tool", "icon": "tool_zoom", "category": "Zoom", "isMain": "1"},
     ]
+    # Older versions of Krita have neither these two tools nor their icons
+    newer = ("KisToolEncloseAndFill", "KritaShape/KisToolKnife")
+    return [t for t in tools if t["actionName"] not in newer or not Application.icon(t["icon"]).isNull()]
 def normalize_tools(tools):
     """Drop malformed/duplicate entries and give every group exactly one main (visible) tool."""
     keys = ("actionName", "toolName", "icon", "category", "isMain")
