@@ -1,0 +1,2 @@
+# README pictures are not part of the plugin: keep them out of the zip that Krita and the updater download
+/IMAGES export-ignore
